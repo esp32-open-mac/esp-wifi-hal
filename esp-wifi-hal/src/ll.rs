@@ -19,7 +19,6 @@ cfg_select! {
         use esp_hal::peripherals::DPORT as SYSCON;
     }
     feature = "esp32s2" => {
-
         use esp_hal::peripherals::SYSCON;
     }
 }
@@ -605,7 +604,7 @@ impl LowLevelDriver {
                 syscon.wifi_rst_en().modify(|_, w| w.mac_rst().set_bit());
                 syscon.wifi_rst_en().modify(|_, w| w.mac_rst().clear_bit());
             }
-            _ => compile_error!("Adjust this for a new chip.")
+            _ => compile_error!("Adjust this for a new chip."),
         }
         // NOTE: coex_bt_high_prio would usually be here
 
@@ -704,7 +703,9 @@ impl LowLevelDriver {
         let enable_mask = cfg_select! {
             feature = "esp32" => 0x00000406,
             feature = "esp32s2" => 0x000007cf,
-            _ => compile_error!("If you're adding a new chip, you have to adjust the modem clock enable mask.")
+            _ => compile_error!(
+                "If you're adding a new chip, you have to adjust the modem clock enable mask."
+            ),
         };
         SYSCON::regs()
             .wifi_clk_en()
@@ -826,16 +827,16 @@ impl LowLevelDriver {
     }
     /// Start receiving frames.
     ///
-    /// This will set the provided descriptor as the base of the RX DMA list and enable RX.
-    pub fn start_rx(&self, base_descriptor: NonNull<DmaDescriptor>) {
-        self.set_base_rx_descriptor(base_descriptor);
+    /// Testing indicates, that it is no problem to start RX with the base descriptor
+    /// set to zero.
+    pub fn start_rx(&self) {
         unsafe {
             Self::set_rx_enable(true);
         }
     }
     /// Stop receiving frames.
     ///
-    /// This will also clear the RX DMA list.
+    /// This will also clear the base RX descriptor.
     pub fn stop_rx(&self) {
         unsafe {
             Self::set_rx_enable(false);

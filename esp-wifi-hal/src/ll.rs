@@ -1085,15 +1085,46 @@ impl LowLevelDriver {
         tx_result: Result<(), ChannelAccessError>,
         f: impl Fn(HardwareTxQueue),
     ) {
-        let raw_status = unsafe { Self::raw_tx_status(tx_result) };
-        (0..5)
-            .filter(|i| check_bit!(raw_status, bit!(i)))
-            .for_each(|queue| {
-                // For some reason the slot numbering needs to be reversed when working with the
-                // interrupt cause register.
-                (f)(HardwareTxQueue::from_hardware_slot(4 - queue).unwrap());
-                unsafe { Self::clear_tx_slot_bit(tx_result, queue) };
-            });
+        // Accessing the registers this way allows the compiler to optimize this better, and
+        // since this is called from ISR code, we want this to be quick.
+        let wifi = Self::regs_internal();
+        let txq_state = wifi.txq_state();
+        let (status_reg, clear_reg, mask_offset) = match tx_result {
+            Ok(()) => (
+                txq_state.tx_complete_status().as_ptr(),
+                txq_state.tx_complete_clear().as_ptr(),
+                0,
+            ),
+            Err(ChannelAccessError::Timeout) => (
+                txq_state.tx_error_status().as_ptr(),
+                txq_state.tx_error_clear().as_ptr(),
+                16,
+            ),
+            Err(ChannelAccessError::Collision) => (
+                txq_state.tx_error_status().as_ptr(),
+                txq_state.tx_error_clear().as_ptr(),
+                0,
+            ),
+        };
+        // # Safety:
+        // We read/write from/to valid MMIO addresses, and the corresponding peripheral is
+        // definitely powered up.
+        unsafe {
+            let raw_status = status_reg.read_volatile();
+            for queue in 0..5 {
+                // Mask for the queue's bit in the field we're trying to modify.
+                let queue_mask = bit!(mask_offset + queue);
+                if check_bit!(raw_status, queue_mask) {
+                    // For some reason the slot numbering needs to be reversed when working with the
+                    // interrupt cause register.
+                    (f)(
+                        HardwareTxQueue::from_hardware_slot(4 - queue).unwrap(),
+                        tx_result,
+                    );
+                    clear_reg.write_volatile(clear_reg.read_volatile() | queue_mask);
+                }
+            }
+        }
     }
     #[inline]
     /// Configure the status of a TX slot.

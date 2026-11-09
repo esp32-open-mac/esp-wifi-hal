@@ -12,6 +12,7 @@ use esp_hal::{
     dma::DmaDescriptor,
     interrupt::InterruptHandler,
     peripherals::{LPWR, WIFI as HalWIFI},
+    ram,
 };
 
 cfg_select! {
@@ -1041,36 +1042,7 @@ impl LowLevelDriver {
 
     // TX
 
-    /// Get raw transmission status bits.
-    unsafe fn raw_tx_status(tx_result: Result<(), ChannelAccessError>) -> u8 {
-        let wifi = LowLevelDriver::regs_internal();
-        (match tx_result {
-            Ok(()) => wifi.txq_state().tx_complete_status().read().bits(),
-            Err(ChannelAccessError::Timeout) => {
-                wifi.txq_state().tx_error_status().read().bits() >> 0x10
-            }
-            Err(ChannelAccessError::Collision) => wifi.txq_state().tx_error_status().read().bits(),
-        }) as u8
-    }
-    /// Clear slot transmission status bit.
-    unsafe fn clear_tx_slot_bit(tx_result: Result<(), ChannelAccessError>, slot: usize) {
-        let wifi = LowLevelDriver::regs_internal();
-        match tx_result {
-            Ok(()) => wifi
-                .txq_state()
-                .tx_complete_clear()
-                .modify(|_, w| w.slot(slot as u8).set_bit()),
-            Err(ChannelAccessError::Timeout) => wifi
-                .txq_state()
-                .tx_error_clear()
-                .modify(|_, w| w.slot_timeout(slot as u8).set_bit()),
-            Err(ChannelAccessError::Collision) => wifi
-                .txq_state()
-                .tx_error_clear()
-                .modify(|_, w| w.slot_collision(slot as u8).set_bit()),
-        };
-    }
-    #[inline]
+    #[ram]
     /// Process a TX status.
     ///
     /// The provided closure will be called for each slot, with the [HardwareTxQueue] as a
@@ -1084,7 +1056,7 @@ impl LowLevelDriver {
     /// be called from there, since the Wi-Fi peripheral will have to be initialized there.
     pub unsafe fn process_tx_status(
         tx_result: Result<(), ChannelAccessError>,
-        f: impl Fn(HardwareTxQueue),
+        f: &mut impl FnMut(HardwareTxQueue, Result<(), ChannelAccessError>),
     ) {
         // Accessing the registers this way allows the compiler to optimize this better, and
         // since this is called from ISR code, we want this to be quick.

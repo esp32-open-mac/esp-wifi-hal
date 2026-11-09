@@ -74,12 +74,12 @@ mod sync;
 mod edca;
 cfg_select! {
     feature = "esp32" => {
-        use esp32 as esp_pac;
         use esp_wifi_sys_esp32 as esp_wifi_sys;
+        use esp32 as esp_pac;
     }
     feature = "esp32s2" => {
-        use esp32s2 as esp_pac;
         use esp_wifi_sys_esp32s2 as esp_wifi_sys;
+        use esp32s2 as esp_pac;
     }
     _ => {
         compile_error!("Adjust this for a new chip.");

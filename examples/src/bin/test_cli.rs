@@ -437,7 +437,7 @@ async fn s_pol_command<'a>(
         let _ = writeln!(uart0_tx, "Couldn't parse RX policy.");
         return;
     };
-    let regs = unsafe { LowLevelDriver::regs() };
+    let regs = unsafe { LowLevelDriver::<()>::regs() };
     let _ = writeln!(
         uart0_tx,
         "Previous RX policy: {:#08x}",

@@ -126,7 +126,7 @@ impl BorrowedBuffer<'_> {
     /// clock.
     pub fn corrected_timestamp(&self) -> embassy_time::Instant {
         embassy_time::Instant::from_micros(
-            self.timestamp() as u64 + LowLevelDriver::mac_time_offset().as_micros(),
+            self.timestamp() as u64 + LowLevelDriver::<()>::mac_time_offset().as_micros(),
         )
     }
     /// Check if the frame is an A-MPDU.

@@ -244,4 +244,6 @@ unsafe extern "C" {
     pub fn tx_pwctrl_background(_: u8, _: u8);
     pub fn enable_wifi_agc();
     pub fn disable_wifi_agc();
+    #[cfg(esp32)]
+    pub fn wdev_process_panic_watchdog();
 }

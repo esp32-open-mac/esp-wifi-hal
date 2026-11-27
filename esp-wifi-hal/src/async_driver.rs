@@ -31,9 +31,19 @@ use crate::{
 #[handler]
 #[ram]
 fn mac_handler() {
-    let cause = unsafe { LowLevelDriver::get_and_clear_mac_interrupt_cause() };
+    let cause = unsafe { LowLevelDriver::<()>::get_and_clear_mac_interrupt_cause() };
     if cause.is_empty() {
         return;
+    }
+    #[cfg(esp32)]
+    if cause.watchdog_panic() {
+        use crate::ffi::wdev_process_panic_watchdog;
+        #[cfg(feature = "wdt_debug")]
+        error!("Wi-Fi watchdog panic!");
+        // Bandaid solution, until we have mapped the relevant registers.
+        unsafe {
+            wdev_process_panic_watchdog();
+        }
     }
     critical_section::with(|cs| {
         if cause.rx() {

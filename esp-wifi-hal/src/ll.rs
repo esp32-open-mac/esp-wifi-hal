@@ -190,7 +190,10 @@ interrupt_cause_struct! {
         ///
         /// This might be caused by multiple transmissions with different ACs getting a TXOP at the
         /// same time.
-        tx_collision => 0x100
+        tx_collision => 0x100,
+        #[cfg(esp32)]
+        /// A watchdog panic occured.
+        watchdog_panic => 0x800
     }
 }
 #[cfg(pwr_interrupt_present)]
@@ -614,6 +617,14 @@ impl<PhyTypeState> LowLevelDriver<PhyTypeState> {
                 _phy_init_guard: (),
             }
             .init()
+        }
+    }
+    /// Get a [LowLevelDriverRef].
+    ///
+    /// This has the advantage of being zero sized.
+    pub const fn get_ref<'a>(&'a self) -> LowLevelDriverRef<'a> {
+        LowLevelDriverRef {
+            _phantom: PhantomData,
         }
     }
 

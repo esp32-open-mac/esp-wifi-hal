@@ -153,33 +153,3 @@ impl SignalQueue {
         unsafe { self.access_inner(cs, |ref_mut| ref_mut.poll(cx)) }
     }
 }
-/// A drop guard, which executes the provided closure on drop.
-pub struct DropGuard<F: FnMut()> {
-    drop_closure: F,
-}
-impl<F: FnMut()> DropGuard<F> {
-    #[inline]
-    /// Create a new drop guard.
-    pub const fn new(drop_closure: F) -> Self {
-        Self { drop_closure }
-    }
-    #[allow(unused)]
-    #[inline]
-    /// Defuse the drop guard.
-    ///
-    /// This will prevent the drop closure from being run.
-    pub const fn defuse(self) {
-        core::mem::forget(self);
-    }
-    #[inline]
-    /// Disable the drop guard by running the provided drop closure.
-    ///
-    /// This exists to explicitly run the drop closure. It's called `detonate`, since that seemed
-    /// like the logical counterpart to [Self::defuse].
-    pub fn detonate(self) {}
-}
-impl<F: FnMut()> Drop for DropGuard<F> {
-    fn drop(&mut self) {
-        (self.drop_closure)();
-    }
-}

@@ -1,14 +1,12 @@
-use core::{
-    cell::RefCell,
-    future::{Future, poll_fn},
-    ops::RangeInclusive,
-    pin::Pin,
-};
+use core::{cell::RefCell, future::Future, ops::RangeInclusive, pin::Pin};
+use futures_util::{FutureExt, future::Fuse};
 use portable_atomic::{AtomicU8, AtomicU16, Ordering};
 
 use crate::{
-    async_driver::private::{AsyncTransmitExt, HasDmaList, NonExhaustive},
-    borrowed_buffer::BorrowedBuffer,
+    async_driver::private::{
+        AsyncTransmitExt, HasDmaList, NonExhaustive, RawTransmitFutureInternal,
+        ReceiveFutureInternal,
+    },
     crypto::CipherParameters,
     dma_list::DmaBufferSlab,
     ll::{
@@ -675,7 +673,7 @@ impl TxQueueEndpoint<'_> {
         plcp_parameters: &'a TxPlcpParameters,
         mac_parameters: &'a TxMacParameters,
         mpdu_buf: &'a mut [u8],
-    ) -> impl Future<Output = Result<(), TxError>> + Send + Sync + 'a {
+    ) -> Result<RawTransmitFuture<'a>, TxError> {
         self.ll_driver.transmit_oneshot(
             interface,
             plcp_parameters,
@@ -721,32 +719,33 @@ pub enum TxError {
 /// The current sequence number tracked by the driver.
 static CURRENT_SEQUENCE_NUMBER: AtomicU16 = AtomicU16::new(0);
 
+/// Fused raw transmit future.
+pub type RawTransmitFuture<'a> = Fuse<RawTransmitFutureInternal<'a>>;
+
 // Access to the DMA list, shouldn't really be public.
 mod private {
     use core::{
-        cell::RefCell,
-        future::{Future, poll_fn},
-        ops::DerefMut,
-        pin::Pin,
-        sync::atomic::Ordering,
+        cell::RefCell, future::Future, ops::DerefMut, pin::Pin, sync::atomic::Ordering, task::Poll,
     };
 
     use embassy_sync::blocking_mutex;
     use esp_hal::dma::{DmaDescriptor, Owner};
+    use futures_util::FutureExt;
     use macro_bits::bit;
 
     use crate::{
         DefaultRawMutex,
         async_driver::{
             CURRENT_SEQUENCE_NUMBER, FRAMES_SINCE_LAST_TXPWR_CTRL, HARDWARE_TX_RESULT_SIGNALS,
-            HasLowLevelDriver, RtsStrategy, TxError, TxMacParameters, TxPlcpParameters, WiFi,
+            HasLowLevelDriver, RX_BUFFER_SIZE, RawTransmitFuture, RtsStrategy, TxError,
+            TxMacParameters, TxPlcpParameters, WIFI_RX_SIGNAL_QUEUE, WiFi,
         },
+        borrowed_buffer::BorrowedBuffer,
         dma_list::DmaList,
         edca::EdcaContentionState,
         ll::{HardwareTxQueue, LowLevelDriver, MacProtocolError},
         prelude::TxErrorBehaviour,
         rates::TxPhyRate,
-        sync::DropGuard,
     };
 
     #[cfg_attr(feature = "defmt", derive(defmt::Format))]
@@ -766,8 +765,60 @@ mod private {
     }
     #[derive(Clone, Copy, Debug)]
     pub(crate) struct EdcaTxParameters {
-        backoff_slots: usize,
-        aifsn: usize,
+        aifsn: u8,
+        backoff_slots: u16,
+    }
+    /// Unfused future for raw transmit.
+    pub struct RawTransmitFutureInternal<'a> {
+        queue: HardwareTxQueue,
+        ll_driver: &'a LowLevelDriver,
+    }
+    impl<'a> RawTransmitFutureInternal<'a> {
+        /// Create a [RawTransmitFuture].
+        ///
+        /// Note that this implicitly fuses the future.
+        pub fn new(queue: HardwareTxQueue, ll_driver: &'a LowLevelDriver) -> RawTransmitFuture<'a> {
+            (Self { queue, ll_driver }).fuse()
+        }
+    }
+    impl Future for RawTransmitFutureInternal<'_> {
+        type Output = Result<(), TxError>;
+        #[inline(never)]
+        fn poll(
+            self: Pin<&mut Self>,
+            cx: &mut core::task::Context<'_>,
+        ) -> core::task::Poll<Self::Output> {
+            // We poll the signal and then handle any errors that may arise.
+            let Poll::Ready(result) = critical_section::with(|cs| {
+                HARDWARE_TX_RESULT_SIGNALS[self.queue.hardware_slot()].poll(cs, cx)
+            }) else {
+                trace!("Poll pending.");
+                return Poll::Pending;
+            };
+
+            if let Err(error) = result {
+                return Poll::Ready(Err(TxError::ChannelAccess(error)));
+            }
+            // We should only run power control, if the TX actually happened.
+            if FRAMES_SINCE_LAST_TXPWR_CTRL.fetch_add(1, Ordering::Relaxed) == 4 {
+                self.ll_driver.run_power_control();
+                FRAMES_SINCE_LAST_TXPWR_CTRL.store(0, Ordering::Relaxed);
+            }
+
+            Poll::Ready(
+                self.ll_driver
+                    .get_tx_mac_protocol_result(self.queue)
+                    .map_err(TxError::MacProtocol),
+            )
+        }
+    }
+    impl Drop for RawTransmitFutureInternal<'_> {
+        fn drop(&mut self) {
+            self.ll_driver.tx_done(self.queue);
+            critical_section::with(|cs| {
+                HARDWARE_TX_RESULT_SIGNALS[self.queue.hardware_slot()].reset(cs);
+            });
+        }
     }
     /// Extends the low level driver with the asynchronous transmission system.
     pub trait AsyncTransmitExt: HasLowLevelDriver {
@@ -783,6 +834,7 @@ mod private {
             extracted_parameters: ExtractedParameters,
             edca_tx_parameters: EdcaTxParameters,
         ) {
+            trace!("{extracted_parameters:?} {edca_tx_parameters:?}");
             // To setup a frame for transmission, we have to do a few things with the hardware.
             // 1. Configure channel access parameters, like the medium access timeout (unsure), as
             //    well as the number of AIFS and backoff slots.
@@ -803,8 +855,8 @@ mod private {
             ll_driver.set_channel_access_parameters(
                 queue,
                 10,
-                edca_tx_parameters.backoff_slots,
-                edca_tx_parameters.aifsn,
+                edca_tx_parameters.backoff_slots as usize,
+                edca_tx_parameters.aifsn as usize,
             );
             ll_driver.set_plcp0(
                 queue,
@@ -841,64 +893,31 @@ mod private {
             mac_parameters: &'a TxMacParameters,
             queue: HardwareTxQueue,
             dma_descriptor: Pin<&DmaDescriptor>,
-            fallible_params: Result<(ExtractedParameters, EdcaTxParameters), TxError>,
-        ) -> impl Future<Output = Result<(), TxError>> + Send + Sync + 'a {
+            extracted_parameters: ExtractedParameters,
+            edca_tx_parameters: EdcaTxParameters,
+        ) -> RawTransmitFuture<'a> {
             let ll_driver = unsafe { self.ll_driver_ref() };
-            let hardware_tx_result_signal = &HARDWARE_TX_RESULT_SIGNALS[queue.hardware_slot()];
 
-            // This will reset the slot, once the drop guard goes out of scope, or the future is
-            // dropped.
-            let tx_done_wait_drop_guard = DropGuard::new(move || {
-                ll_driver.tx_done(queue);
-                critical_section::with(|cs| hardware_tx_result_signal.reset(cs));
+            // Setup the frame for transmission. We'll start TX a little later.
+            self.setup_tx(
+                interface,
+                rate,
+                mac_parameters,
+                queue,
+                dma_descriptor.as_ref(),
+                extracted_parameters,
+                edca_tx_parameters,
+            );
+
+            // This compensates for other slots being marked as done, without it being used at all.
+            critical_section::with(|cs| {
+                HARDWARE_TX_RESULT_SIGNALS[queue.hardware_slot()].reset(cs)
             });
-            // If any error was forwarded through the duration, we don't do anything here and
-            // return an error on the first poll.
-            if let Ok((extracted_parameters, edca_tx_parameters)) = fallible_params {
-                // Setup the frame for transmission. We'll start TX a little later.
-                self.setup_tx(
-                    interface,
-                    rate,
-                    mac_parameters,
-                    queue,
-                    dma_descriptor.as_ref(),
-                    extracted_parameters,
-                    edca_tx_parameters,
-                );
-
-                // This compensates for other slots being marked as done, without it being used at all.
-                critical_section::with(|cs| hardware_tx_result_signal.reset(cs));
-                ll_driver.start_tx_queue(queue);
-            }
+            ll_driver.start_tx_queue(queue);
 
             // This weird construction ensures, that the transmission gets setup and started
             // basically in real-time, and only the waiting is actually done in async.
-            //
-            // Note that self isn't used anywhere in this block, thus allowing the future to be
-            // Send + Sync.
-            async move {
-                fallible_params?;
-                // We wait for the transmission to complete here.
-                poll_fn(|cx| {
-                    critical_section::with(|cs| {
-                        HARDWARE_TX_RESULT_SIGNALS[queue.hardware_slot()].poll(cs, cx)
-                    })
-                })
-                .await
-                .inspect(|_| {
-                    if FRAMES_SINCE_LAST_TXPWR_CTRL.fetch_add(1, Ordering::Relaxed) == 4 {
-                        ll_driver.run_power_control();
-                        FRAMES_SINCE_LAST_TXPWR_CTRL.store(0, Ordering::Relaxed);
-                    }
-                })
-                .map_err(TxError::ChannelAccess)?;
-
-                tx_done_wait_drop_guard.detonate();
-
-                ll_driver
-                    .get_tx_mac_protocol_result(queue)
-                    .map_err(TxError::MacProtocol)
-            }
+            RawTransmitFutureInternal::new(queue, ll_driver)
         }
         fn prepare_frame_for_tx(
             &self,
@@ -926,7 +945,7 @@ mod private {
                 WiFi::validate_key_slot(key_slot_index as usize)
                     .map_err(|_| TxError::OutOfBounds)?;
                 if !unsafe { self.ll_driver_ref() }.key_slot_enabled(key_slot_index as usize) {
-                    return Err(TxError::DisabledKeySlot)?;
+                    return Err(TxError::DisabledKeySlot);
                 }
             }
             WiFi::validate_interface(interface).map_err(|_| TxError::OutOfBounds)?;
@@ -955,15 +974,16 @@ mod private {
             queue: HardwareTxQueue,
             mut dma_descriptor: Pin<&'a mut DmaDescriptor>,
             mpdu_buf: &mut [u8],
-        ) -> impl Future<Output = Result<(), TxError>> + Send + Sync + 'a {
-            let duration_and_is_unicast =
-                self.prepare_frame_for_tx(interface, mac_parameters, mpdu_buf);
+        ) -> Result<RawTransmitFuture<'a>, TxError> {
+            trace!("Started TX");
+            let extracted_parameters =
+                self.prepare_frame_for_tx(interface, mac_parameters, mpdu_buf)?;
             Self::prepare_dma_descriptor_for_tx(mpdu_buf, dma_descriptor.deref_mut());
 
             let aifsn = mac_parameters
                 .edca_parameters
                 .aifsn
-                .unwrap_or(queue.default_aifsn()) as usize;
+                .unwrap_or(queue.default_aifsn());
             let backoff_slots = if let HardwareTxQueue::Edcaf(edca_ac) = queue {
                 EdcaContentionState::new(
                     mac_parameters
@@ -972,32 +992,25 @@ mod private {
                         .clone()
                         .unwrap_or(edca_ac.default_cw_exponent_range()),
                 )
-                .map(|contention_state| contention_state.random_backoff_slot_count())
+                .ok_or(TxError::InvalidEdcaParameters)?
+                .random_backoff_slot_count()
             } else {
-                Some(1)
+                1
             };
-            let duration_and_backoff_slots = backoff_slots
-                .ok_or(TxError::InvalidEdcaParameters)
-                .and_then(|backoff_slots| {
-                    duration_and_is_unicast.map(|extracted_parameters| {
-                        (
-                            extracted_parameters,
-                            EdcaTxParameters {
-                                aifsn,
-                                backoff_slots,
-                            },
-                        )
-                    })
-                });
+            let edca_tx_parameters = EdcaTxParameters {
+                aifsn,
+                backoff_slots: backoff_slots as u16,
+            };
 
-            self.transmit_raw(
+            Ok(self.transmit_raw(
                 interface,
                 plcp_parameters.rate,
                 mac_parameters,
                 queue,
                 dma_descriptor.into_ref(),
-                duration_and_backoff_slots,
-            )
+                extracted_parameters,
+                edca_tx_parameters,
+            ))
         }
         #[allow(clippy::too_many_arguments)]
         /// Transmit a frame and correctly handle errors.
@@ -1036,7 +1049,7 @@ mod private {
             let aifsn = mac_parameters
                 .edca_parameters
                 .aifsn
-                .unwrap_or(queue.default_aifsn()) as usize;
+                .unwrap_or(queue.default_aifsn());
 
             for (i, tx_attempt_rate) in error_behaviour
                 .tx_attempt_rate_iter(plcp_parameters.rate)
@@ -1055,13 +1068,11 @@ mod private {
                         mac_parameters,
                         queue,
                         dma_descriptor.as_ref(),
-                        Ok((
-                            extracted_parameters,
-                            EdcaTxParameters {
-                                aifsn,
-                                backoff_slots,
-                            },
-                        )),
+                        extracted_parameters,
+                        EdcaTxParameters {
+                            aifsn,
+                            backoff_slots: backoff_slots as u16,
+                        },
                     )
                     .await
                     .map(|_| i as u8);
@@ -1100,33 +1111,72 @@ mod private {
         }
     }
     impl AsyncTransmitExt for LowLevelDriver {}
-}
-fn is_rx_frame_valid(dma_descriptor: &mut DmaDescriptor) -> bool {
-    let dma_len = dma_descriptor.len();
-    // Just to be safe.
-    if RX_BUFFER_SIZE < dma_len
-        || !dma_descriptor.buffer.is_aligned()
-        || dma_len < BorrowedBuffer::RX_CONTROL_HEADER_LENGTH
-    {
-        return false;
-    }
 
-    // SAFETY: We validated, that the buffer has enough space for an RX header, and that the pointer aligned.
-    let raw_header = unsafe {
-        (dma_descriptor.buffer as *mut crate::esp_wifi_sys::include::wifi_pkt_rx_ctrl_t).as_ref()
-    };
-    if let Some(raw_header) = raw_header {
-        // This is ok, because the length of the MIC and FCS, which are removed by the HW, are shorter,
-        // than the RX control header.
-        if raw_header.sig_len() as usize >= dma_len {
+    fn is_rx_frame_valid(dma_descriptor: &mut DmaDescriptor) -> bool {
+        let dma_len = dma_descriptor.len();
+        // Just to be safe.
+        if RX_BUFFER_SIZE < dma_len
+            || !dma_descriptor.buffer.is_aligned()
+            || dma_len < BorrowedBuffer::RX_CONTROL_HEADER_LENGTH
+        {
             return false;
         }
-    } else {
-        return false;
-    }
 
-    true
+        // SAFETY: We validated, that the buffer has enough space for an RX header, and that the pointer is aligned.
+        let raw_header = unsafe {
+            (dma_descriptor.buffer as *mut crate::esp_wifi_sys::include::wifi_pkt_rx_ctrl_t)
+                .as_ref()
+        };
+        if let Some(raw_header) = raw_header {
+            // This is ok, because the length of the MIC and FCS, which are removed by the HW, are shorter,
+            // than the RX control header.
+            if raw_header.sig_len() as usize >= dma_len {
+                return false;
+            }
+        } else {
+            return false;
+        }
+
+        true
+    }
+    pub struct ReceiveFutureInternal<'res> {
+        dma_list: &'res blocking_mutex::Mutex<DefaultRawMutex, RefCell<DmaList>>,
+    }
+    impl<'res> ReceiveFutureInternal<'res> {
+        pub const fn new(
+            dma_list: &'res blocking_mutex::Mutex<DefaultRawMutex, RefCell<DmaList>>,
+        ) -> Self {
+            Self { dma_list }
+        }
+    }
+    impl<'res> Future for ReceiveFutureInternal<'res> {
+        type Output = BorrowedBuffer<'res>;
+        fn poll(self: Pin<&mut Self>, cx: &mut core::task::Context<'_>) -> Poll<Self::Output> {
+            if critical_section::with(|cs| WIFI_RX_SIGNAL_QUEUE.poll_next(cs, cx)).is_pending() {
+                return Poll::Pending;
+            }
+            let dma_descriptor = self
+                .dma_list
+                .lock(|dma_list| dma_list.borrow_mut().take_first());
+            if let Some(dma_descriptor) = dma_descriptor {
+                if is_rx_frame_valid(dma_descriptor) {
+                    trace!("RX: Received MPDU. DMA len {}", dma_descriptor.len());
+                    return Poll::Ready(BorrowedBuffer {
+                        dma_list: self.dma_list,
+                        dma_descriptor,
+                    });
+                } else {
+                    trace!("RX: Discarding presumably invalid frame.");
+                    self.dma_list
+                        .lock(|dma_list| dma_list.borrow_mut().recycle(dma_descriptor));
+                }
+            }
+            Poll::Pending
+        }
+    }
 }
+/// Future returned by [AsyncReceive::receive].
+pub type ReceiveFuture<'res> = Fuse<ReceiveFutureInternal<'res>>;
 /// A trait implemented by structs, that allow asynchronously receiving frames.
 pub trait AsyncReceive<'res>: HasDmaList<'res> {
     /// Receive a frame.
@@ -1135,34 +1185,8 @@ pub trait AsyncReceive<'res>: HasDmaList<'res> {
     /// RX is stopped.
     ///
     /// NOTE: The received frame will not contain an FCS or MIC.
-    fn receive(&mut self) -> impl Future<Output = BorrowedBuffer<'res>> {
-        async {
-            // Sometimes the DMA list descriptors don't contain any data, even though the hardware indicated reception.
-            // We loop until we get something.
-            let dma_list_item = loop {
-                if let Some(current) = self
-                    .dma_list_ref()
-                    .lock(|dma_list| dma_list.borrow_mut().take_first())
-                {
-                    if is_rx_frame_valid(current) {
-                        trace!("RX: Received MPDU. DMA len {}", current.len());
-                        break current;
-                    } else {
-                        trace!("RX: Discarding presumably invalid frame.");
-                        self.dma_list_ref()
-                            .lock(|dma_list| dma_list.borrow_mut().recycle(current));
-                        continue;
-                    }
-                }
-                poll_fn(|cx| critical_section::with(|cs| WIFI_RX_SIGNAL_QUEUE.poll_next(cs, cx)))
-                    .await;
-            };
-
-            BorrowedBuffer {
-                dma_list: self.dma_list_ref(),
-                dma_descriptor: dma_list_item,
-            }
-        }
+    fn receive(&mut self) -> ReceiveFuture<'res> {
+        ReceiveFutureInternal::new(self.dma_list_ref()).fuse()
     }
     /// Clear all currently pending frames in the RX queue.
     fn clear_rx_queue(&mut self) {
@@ -1349,7 +1373,7 @@ impl<'res> WiFi<'res> {
         mac_parameters: &'a TxMacParameters,
         queue: HardwareTxQueue,
         mpdu_buf: &'a mut [u8],
-    ) -> impl Future<Output = Result<(), TxError>> + Send + Sync + 'a {
+    ) -> Result<RawTransmitFuture<'a>, TxError> {
         self.ll_driver.transmit_oneshot(
             interface,
             plcp_parameters,

@@ -54,11 +54,7 @@ impl BorrowedBuffer<'_> {
     pub fn trailer_length(&self) -> usize {
         let padded_len = self.dma_descriptor.len() - Self::RX_CONTROL_HEADER_LENGTH;
         let delta = self.raw_header().sig_len() as usize - padded_len;
-        if delta & 0b11 == 0 {
-            delta
-        } else {
-            (delta & !0b11) + 4
-        }
+        delta.div_ceil(4)
     }
     /// Calculate the actual unpadded length of the buffer.
     pub fn unpadded_buffer_len(&self) -> usize {
@@ -109,12 +105,8 @@ impl BorrowedBuffer<'_> {
     pub fn rssi(&self) -> i8 {
         let rssi = self.raw_header().rssi() as i8;
         let offset = cfg_select! {
-            feature = "esp32" => {
-                -96
-            }
-            _ => {
-                0
-            }
+            feature = "esp32" => -96,
+            _ => 0,
         };
         rssi + offset
     }

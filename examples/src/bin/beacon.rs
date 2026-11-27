@@ -74,22 +74,22 @@ async fn main(_spawner: Spawner) {
             },
         };
         let written = buffer.pwrite(frame, 0).unwrap();
-        wifi
-            .transmit_oneshot(
-                0,
-                &TxPlcpParameters {
-                    rate: OfdmRate::Mbits6.into(),
-                    ..Default::default()
-                },
-                &TxMacParameters {
-                    override_seq_num: true,
-                    ..Default::default()
-                },
-                HardwareTxQueue::Beacon,
-                &mut buffer[..written],
-            )
-            .await
-            .unwrap();
+        wifi.transmit_oneshot(
+            0,
+            &TxPlcpParameters {
+                rate: OfdmRate::Mbits6.into(),
+                ..Default::default()
+            },
+            &TxMacParameters {
+                override_seq_num: true,
+                ..Default::default()
+            },
+            HardwareTxQueue::Beacon,
+            &mut buffer[..written],
+        )
+        .unwrap()
+        .await
+        .unwrap();
         beacon_ticker.next().await;
     }
 }

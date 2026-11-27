@@ -67,6 +67,7 @@ async fn main(_spawner: Spawner) {
                 HardwareTxQueue::Beacon,
                 &mut buffer[..written],
             )
+            .unwrap()
             .await
             .unwrap();
             beacon_ticker.next().await;

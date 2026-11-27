@@ -79,6 +79,7 @@ async fn main(_spawner: Spawner) {
                 EdcaAccessCategory::DEFAULT_MANAGEMENT_QUEUE,
                 &mut buf[..len],
             )
+            .unwrap()
             .await;
         Timer::after_secs(1).await;
     }

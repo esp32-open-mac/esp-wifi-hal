@@ -240,6 +240,7 @@ async fn beacon_command<'a>(
             HardwareTxQueue::Beacon,
             &mut buf[..written],
         )
+        .unwrap()
         .await
         .unwrap();
         beacon_interval.next().await;

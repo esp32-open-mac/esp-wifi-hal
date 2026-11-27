@@ -88,6 +88,7 @@ async fn main(_spawner: Spawner) {
             HardwareTxQueue::Beacon,
             &mut buf[..written],
         )
+        .unwrap()
         .await
         .unwrap();
         seq_num += 1;

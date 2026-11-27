@@ -190,7 +190,10 @@ interrupt_cause_struct! {
         ///
         /// This might be caused by multiple transmissions with different ACs getting a TXOP at the
         /// same time.
-        tx_collision => 0x100
+        tx_collision => 0x100,
+        #[cfg(esp32)]
+        /// A watchdog panic occured.
+        watchdog_panic => 0x800
     }
 }
 #[cfg(pwr_interrupt_present)]

@@ -109,12 +109,8 @@ impl BorrowedBuffer<'_> {
     pub fn rssi(&self) -> i8 {
         let rssi = self.raw_header().rssi() as i8;
         let offset = cfg_select! {
-            feature = "esp32" => {
-                -96
-            }
-            _ => {
-                0
-            }
+            feature = "esp32" => -96,
+            _ => 0,
         };
         rssi + offset
     }

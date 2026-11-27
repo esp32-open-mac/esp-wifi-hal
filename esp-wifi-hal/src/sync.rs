@@ -1,6 +1,6 @@
 use core::{
     cell::UnsafeCell,
-    task::{Context, Poll},
+    task::{Context, Poll, Waker},
 };
 
 use critical_section::CriticalSection;
@@ -98,24 +98,25 @@ impl SignalQueueState {
     }
     /// Increments the queue signals by one.
     pub fn put(&mut self) {
-        if self.queued_signals == 0 {
-            // If there were already some signals queued up, there's no need to wake the task again.
-            self.waker.wake();
-        }
+        // If there were already some signals queued up, there's no need to wake the task again.
+        self.waker.wake();
         self.queued_signals += 1;
     }
     /// Reset the amount of signals in the queue back to zero.
     pub fn reset(&mut self) {
         self.queued_signals = 0;
     }
-    pub fn poll(&mut self, cx: &mut Context<'_>) -> Poll<()> {
+    pub fn try_take(&mut self) -> Option<()> {
         if self.queued_signals == 0 {
-            self.waker.register(cx.waker());
-            Poll::Pending
+            None
         } else {
             self.queued_signals -= 1;
-            Poll::Ready(())
+            Some(())
         }
+    }
+    /// Register a waker.
+    pub fn register_waker(&mut self, w: &Waker) {
+        self.waker.register(w);
     }
 }
 /// A synchronization primitive, which allows queueing a number signals, to be awaited.
@@ -148,38 +149,12 @@ impl SignalQueue {
     pub fn reset(&self, cs: CriticalSection<'_>) {
         unsafe { self.access_inner(cs, SignalQueueState::reset) }
     }
-    /// Asynchronously wait for the next signal.
-    pub fn poll_next(&self, cs: CriticalSection<'_>, cx: &mut Context<'_>) -> Poll<()> {
-        unsafe { self.access_inner(cs, |ref_mut| ref_mut.poll(cx)) }
+    /// Try to take one signal from the queue.
+    pub fn try_take(&self, cs: CriticalSection<'_>) -> Option<()> {
+        unsafe { self.access_inner(cs, |ref_mut| ref_mut.try_take()) }
     }
-}
-/// A drop guard, which executes the provided closure on drop.
-pub struct DropGuard<F: FnMut()> {
-    drop_closure: F,
-}
-impl<F: FnMut()> DropGuard<F> {
-    #[inline]
-    /// Create a new drop guard.
-    pub const fn new(drop_closure: F) -> Self {
-        Self { drop_closure }
-    }
-    #[allow(unused)]
-    #[inline]
-    /// Defuse the drop guard.
-    ///
-    /// This will prevent the drop closure from being run.
-    pub const fn defuse(self) {
-        core::mem::forget(self);
-    }
-    #[inline]
-    /// Disable the drop guard by running the provided drop closure.
-    ///
-    /// This exists to explicitly run the drop closure. It's called `detonate`, since that seemed
-    /// like the logical counterpart to [Self::defuse].
-    pub fn detonate(self) {}
-}
-impl<F: FnMut()> Drop for DropGuard<F> {
-    fn drop(&mut self) {
-        (self.drop_closure)();
+    /// Register a waker.
+    pub fn register_waker(&self, cs: CriticalSection<'_>, w: &Waker) {
+        unsafe { self.access_inner(cs, |ref_mut| ref_mut.register_waker(w)) }
     }
 }

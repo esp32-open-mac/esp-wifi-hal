@@ -3,7 +3,8 @@
 //! All functions in this module are unsafe, since their effect may be very context dependent.
 use core::{
     iter::IntoIterator,
-    ops::RangeInclusive,
+    marker::PhantomData,
+    ops::{Deref, RangeInclusive},
     pin::Pin,
     ptr::{NonNull, with_exposed_provenance_mut},
 };
@@ -1548,6 +1549,20 @@ impl<PhyTypeState> LowLevelDriver<PhyTypeState> {
     pub fn run_power_control(&self) {
         unsafe {
             tx_pwctrl_background(1, 0);
+        }
+    }
+}
+
+#[derive(Clone, Copy)]
+/// Zero sized reference to the [LowLevelDriver].
+pub struct LowLevelDriverRef<'a> {
+    _phantom: PhantomData<&'a ()>,
+}
+impl Deref for LowLevelDriverRef<'_> {
+    type Target = LowLevelDriver<()>;
+    fn deref<'a>(&'a self) -> &'a Self::Target {
+        &LowLevelDriver {
+            _phy_init_guard: (),
         }
     }
 }

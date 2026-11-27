@@ -11,8 +11,8 @@ use crate::{
     dma_list::DmaBufferSlab,
     ll::{
         ChannelAccessError, ControlFrameFilterConfig, HardwareTxQueue, HardwareTxQueueStatus,
-        INTERFACE_COUNT, KEY_SLOT_COUNT, KeySlotParameters, LowLevelDriver, MacProtocolError,
-        RxFilterBank, WiFiInterrupt,
+        INTERFACE_COUNT, KEY_SLOT_COUNT, KeySlotParameters, LowLevelDriver, LowLevelDriverRef,
+        MacProtocolError, RxFilterBank, WiFiInterrupt,
     },
     rates::TxPhyRate,
 };
@@ -126,7 +126,7 @@ impl<const BUFFER_COUNT: usize> WiFiResources<BUFFER_COUNT> {
         ll_driver: LowLevelDriver,
     ) -> (
         &blocking_mutex::Mutex<DefaultRawMutex, RefCell<DmaList>>,
-        &LowLevelDriver,
+        LowLevelDriverRef<'_>,
         &mut [DmaDescriptor; 5],
     ) {
         let (base_ptr, last_ptr) = unsafe { self.buffer_slab.init() };
@@ -145,7 +145,7 @@ impl<const BUFFER_COUNT: usize> WiFiResources<BUFFER_COUNT> {
                 },
             ))));
         let tx_dma_descriptors = self.tx_dma_descriptors.insert([DmaDescriptor::EMPTY; 5]);
-        (dma_list, ll_driver, tx_dma_descriptors)
+        (dma_list, ll_driver.get_ref(), tx_dma_descriptors)
     }
 }
 
@@ -168,9 +168,9 @@ pub enum ScanningMode {
     ManagementAndData,
 }
 
-/// A trait giving access to the [LowLevelDriver] of a struct.
+/// A trait giving access to the [LowLevelDriverRef] of a struct.
 pub trait HasLowLevelDriver {
-    /// Get the [LowLevelDriver].
+    /// Get the [LowLevelDriverRef].
     ///
     /// # Safety
     /// Honestly, here be dragons. Use this at your own risk. This is only intended for debugging
@@ -179,7 +179,7 @@ pub trait HasLowLevelDriver {
     ///
     /// (The author would like to note, that he also managed to shoot himself in the foot numerous
     /// times, with the LL driver.)
-    unsafe fn ll_driver_ref(&self) -> &LowLevelDriver;
+    unsafe fn ll_driver_ref(&self) -> LowLevelDriverRef<'_>;
 
     /// Get the current MAC time.
     fn mac_time(&self) -> esp_hal::time::Instant {
@@ -401,10 +401,10 @@ pub trait CryptoControl: HasLowLevelDriver {
 /// Controls the cryptographic hardware of the Wi-Fi peripheral.
 pub struct CryptoController<'res> {
     /// The low level driver.
-    ll_driver: &'res LowLevelDriver,
+    ll_driver: LowLevelDriverRef<'res>,
 }
 impl<'res> HasLowLevelDriver for CryptoController<'res> {
-    unsafe fn ll_driver_ref(&self) -> &LowLevelDriver {
+    unsafe fn ll_driver_ref(&self) -> LowLevelDriverRef<'res> {
         self.ll_driver
     }
 }
@@ -413,7 +413,7 @@ impl CryptoControl for CryptoController<'_> {}
 /// Controls the filtering of a single RX interface.
 pub struct RxInterfaceController<'res> {
     /// The low level driver.
-    ll_driver: &'res LowLevelDriver,
+    ll_driver: LowLevelDriverRef<'res>,
     /// The RX interface this corresponds to.
     interface: usize,
 }
@@ -479,7 +479,7 @@ impl RxInterfaceController<'_> {
     }
 }
 impl HasLowLevelDriver for RxInterfaceController<'_> {
-    unsafe fn ll_driver_ref(&self) -> &LowLevelDriver {
+    unsafe fn ll_driver_ref(&self) -> LowLevelDriverRef<'_> {
         self.ll_driver
     }
 }
@@ -492,10 +492,10 @@ static CURRENT_CHANNEL: AtomicU8 = AtomicU8::new(1);
 
 /// Controls all characeristics of the Wi-Fi peripheral, that can't reasonably be split up.
 pub struct ChannelController<'res> {
-    ll_driver: &'res LowLevelDriver,
+    ll_driver: LowLevelDriverRef<'res>,
 }
 impl HasLowLevelDriver for ChannelController<'_> {
-    unsafe fn ll_driver_ref(&self) -> &LowLevelDriver {
+    unsafe fn ll_driver_ref(&self) -> LowLevelDriverRef<'_> {
         self.ll_driver
     }
 }
@@ -621,7 +621,7 @@ pub struct TxMacParameters {
 ///
 /// This allows you to transmit frames on the queue this corresponds to.
 pub struct TxQueueEndpoint<'res> {
-    ll_driver: &'res LowLevelDriver,
+    ll_driver: LowLevelDriverRef<'res>,
     /// The hardware TX queue corresponding to this endpoint.
     queue: HardwareTxQueue,
     /// TX DMA descriptor used for the slot.
@@ -689,7 +689,7 @@ impl TxQueueEndpoint<'_> {
     }
 }
 impl HasLowLevelDriver for TxQueueEndpoint<'_> {
-    unsafe fn ll_driver_ref(&self) -> &LowLevelDriver {
+    unsafe fn ll_driver_ref(&self) -> LowLevelDriverRef<'_> {
         self.ll_driver
     }
 }
@@ -743,7 +743,7 @@ mod private {
         borrowed_buffer::BorrowedBuffer,
         dma_list::DmaList,
         edca::EdcaContentionState,
-        ll::{HardwareTxQueue, LowLevelDriver, MacProtocolError},
+        ll::{HardwareTxQueue, LowLevelDriver, LowLevelDriverRef, MacProtocolError},
         prelude::TxErrorBehaviour,
         rates::TxPhyRate,
     };
@@ -771,13 +771,16 @@ mod private {
     /// Unfused future for raw transmit.
     pub struct RawTransmitFutureInternal<'a> {
         queue: HardwareTxQueue,
-        ll_driver: &'a LowLevelDriver,
+        ll_driver: LowLevelDriverRef<'a>,
     }
     impl<'a> RawTransmitFutureInternal<'a> {
         /// Create a [RawTransmitFuture].
         ///
         /// Note that this implicitly fuses the future.
-        pub fn new(queue: HardwareTxQueue, ll_driver: &'a LowLevelDriver) -> RawTransmitFuture<'a> {
+        pub fn new(
+            queue: HardwareTxQueue,
+            ll_driver: LowLevelDriverRef<'a>,
+        ) -> RawTransmitFuture<'a> {
             (Self { queue, ll_driver }).fuse()
         }
     }
@@ -1105,12 +1108,12 @@ mod private {
         }
     }
     // Yeah this is a little weird, I know.
-    impl HasLowLevelDriver for LowLevelDriver {
-        unsafe fn ll_driver_ref(&self) -> &LowLevelDriver {
-            self
+    impl<PhyInitGuard> HasLowLevelDriver for LowLevelDriver<PhyInitGuard> {
+        unsafe fn ll_driver_ref(&self) -> LowLevelDriverRef<'_> {
+            self.get_ref()
         }
     }
-    impl AsyncTransmitExt for LowLevelDriver {}
+    impl<PhyInitGuard> AsyncTransmitExt for LowLevelDriver<PhyInitGuard> {}
 
     fn is_rx_frame_valid(dma_descriptor: &mut DmaDescriptor) -> bool {
         let dma_len = dma_descriptor.len();
@@ -1262,7 +1265,7 @@ pub struct SplitDriverComponents<'res> {
 /// WARNING: Currently dropping the driver is not properly implemented.
 pub struct WiFi<'res> {
     dma_list: &'res blocking_mutex::Mutex<DefaultRawMutex, RefCell<DmaList>>,
-    ll_driver: &'res LowLevelDriver,
+    ll_driver: LowLevelDriverRef<'res>,
     tx_dma_descriptors: Option<&'res mut [DmaDescriptor; 5]>,
 }
 impl<'res> WiFi<'res> {
@@ -1497,7 +1500,7 @@ impl<'res> WiFi<'res> {
     }
 }
 impl HasLowLevelDriver for WiFi<'_> {
-    unsafe fn ll_driver_ref(&self) -> &LowLevelDriver {
+    unsafe fn ll_driver_ref(&self) -> LowLevelDriverRef<'_> {
         self.ll_driver
     }
 }

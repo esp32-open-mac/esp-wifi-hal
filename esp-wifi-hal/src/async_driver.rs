@@ -33,6 +33,16 @@ fn mac_handler() {
     if cause.is_empty() {
         return;
     }
+    #[cfg(esp32)]
+    if cause.watchdog_panic() {
+        use crate::ffi::wdev_process_panic_watchdog;
+        #[cfg(feature = "wdt_debug")]
+        error!("Wi-Fi watchdog panic!");
+        // Bandaid solution, until we have mapped the relevant registers.
+        unsafe {
+            wdev_process_panic_watchdog();
+        }
+    }
     SYNC_STATE.with(|sync_state| {
         if cause.rx() {
             sync_state.rx_signal_queue.put();

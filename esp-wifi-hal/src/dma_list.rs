@@ -22,7 +22,7 @@ impl DmaDescriptorExt for DmaDescriptor {
 }
 
 pub struct DmaBufferSlab<const BUFFER_COUNT: usize, const BUFFER_SIZE: usize> {
-    buffers: [[u8; BUFFER_SIZE]; BUFFER_COUNT],
+    buffers: [MaybeUninit<[u8; BUFFER_SIZE]>; BUFFER_COUNT],
     dma_descriptors: [MaybeUninit<DmaDescriptor>; BUFFER_COUNT],
 }
 impl<const BUFFER_COUNT: usize, const BUFFER_SIZE: usize> DmaBufferSlab<BUFFER_COUNT, BUFFER_SIZE> {
@@ -36,7 +36,7 @@ impl<const BUFFER_COUNT: usize, const BUFFER_SIZE: usize> DmaBufferSlab<BUFFER_C
 
     pub const fn new() -> Self {
         Self {
-            buffers: [[0u8; BUFFER_SIZE]; BUFFER_COUNT],
+            buffers: [MaybeUninit::zeroed(); BUFFER_COUNT],
             dma_descriptors: [MaybeUninit::uninit(); BUFFER_COUNT],
         }
     }
@@ -46,7 +46,9 @@ impl<const BUFFER_COUNT: usize, const BUFFER_SIZE: usize> DmaBufferSlab<BUFFER_C
         let mut init_iter = self.dma_descriptors.iter_mut().enumerate().rev().scan(
             core::ptr::null_mut(),
             |next, (i, dma_descriptor)| {
-                let buffer = &raw mut self.buffers[i] as *mut u8;
+                // # SAFETY:
+                // Buffers are initialized to zero, which is valid for them.
+                let buffer = unsafe { self.buffers[i].assume_init_mut() } as *mut u8;
 
                 let mut descriptor = DmaDescriptor {
                     flags: DmaDescriptorFlags(0),

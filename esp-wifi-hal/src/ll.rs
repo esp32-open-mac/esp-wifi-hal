@@ -532,11 +532,64 @@ static MAC_TIME_OFFSET: portable_atomic::AtomicU64 = portable_atomic::AtomicU64:
 /// A lot of the functions, that can panic, will do so under similar conditions, so the docs are
 /// shared. When an index (i.e. key slot or interface) is provided, it is expected, that the input
 /// is within the valid range. If it is not, the function will panic.
-pub struct LowLevelDriver {
+pub struct LowLevelDriver<PhyTypeState = PhyInitGuard<'static>> {
     /// Prevents the PHY from being disabled, while the driver is running.
-    _phy_init_guard: Option<PhyInitGuard<'static>>,
+    _phy_init_guard: PhyTypeState,
 }
-impl LowLevelDriver {
+impl LowLevelDriver<()> {
+    /// Initialize the hardware.
+    ///
+    /// As modem sleep is currently unimplemented, this does a full initialization.
+    ///
+    /// This includes:
+    /// - Enabling the Wi-Fi power domain and modem clock
+    /// - Initializing the PHY
+    /// - Initializing the MAC
+    /// - Setting up basic hardware functionality, like the MAC RX filters and crypto.
+    ///
+    /// What it doesn't do:
+    /// - Enabling RX and setting up the DMA list
+    /// - Setting any addresses
+    /// - Setting an interrupt handler
+    ///
+    /// # Safety
+    /// At the moment, this is only intended to be called upon initializing the low level driver.
+    /// Reinitialization and partial PHY calibration are NOT handled at all. The effects of calling
+    /// this multiple times are unknown.
+    unsafe fn init(self) -> LowLevelDriver {
+        // Enable the power domain.
+        unsafe {
+            self.set_module_status(true);
+        }
+        #[cfg(esp32)]
+        esp_phy::set_mac_time_update_cb(|duration| {
+            let _ = MAC_TIME_OFFSET
+                .fetch_add(duration.as_micros(), core::sync::atomic::Ordering::Relaxed);
+        });
+        // Enable the modem clock.
+        let enable_mask = cfg_select! {
+            feature = "esp32" => 0x00000406,
+            feature = "esp32s2" => 0x000007cf,
+            _ => compile_error!(
+                "If you're adding a new chip, you have to adjust the modem clock enable mask."
+            ),
+        };
+        SYSCON::regs()
+            .wifi_clk_en()
+            .modify(|r, w| unsafe { w.bits(r.bits() | enable_mask) });
+        // Initialize the PHY.
+        let phy_init_guard = enable_phy();
+        unsafe {
+            self.reset_mac();
+            self.set_mac_state(true);
+            self.setup_mac();
+        }
+        LowLevelDriver {
+            _phy_init_guard: phy_init_guard,
+        }
+    }
+}
+impl<PhyTypeState> LowLevelDriver<PhyTypeState> {
     /// Get the PAC Wi-Fi peripheral.
     ///
     /// # Safety
@@ -553,12 +606,12 @@ impl LowLevelDriver {
         unsafe { WIFI::steal() }
     }
     /// Create a new [LowLevelDriver].
-    pub fn new(_wifi: esp_hal::peripherals::WIFI<'_>) -> Self {
+    pub fn new(_wifi: esp_hal::peripherals::WIFI<'_>) -> LowLevelDriver {
         // The reason we first create the struct an then initialize it, is so that we can access
         // methods during init.
         unsafe {
-            Self {
-                _phy_init_guard: None,
+            LowLevelDriver {
+                _phy_init_guard: (),
             }
             .init()
         }
@@ -605,7 +658,7 @@ impl LowLevelDriver {
                 syscon.wifi_rst_en().modify(|_, w| w.mac_rst().set_bit());
                 syscon.wifi_rst_en().modify(|_, w| w.mac_rst().clear_bit());
             }
-            _ => compile_error!("Adjust this for a new chip.")
+            _ => compile_error!("Adjust this for a new chip."),
         }
         // NOTE: coex_bt_high_prio would usually be here
 
@@ -670,53 +723,6 @@ impl LowLevelDriver {
         // Open source setup code
         self.setup_filtering();
         self.setup_crypto();
-    }
-    /// Initialize the hardware.
-    ///
-    /// As modem sleep is currently unimplemented, this does a full initialization.
-    ///
-    /// This includes:
-    /// - Enabling the Wi-Fi power domain and modem clock
-    /// - Initializing the PHY
-    /// - Initializing the MAC
-    /// - Setting up basic hardware functionality, like the MAC RX filters and crypto.
-    ///
-    /// What it doesn't do:
-    /// - Enabling RX and setting up the DMA list
-    /// - Setting any addresses
-    /// - Setting an interrupt handler
-    ///
-    /// # Safety
-    /// At the moment, this is only intended to be called upon initializing the low level driver.
-    /// Reinitialization and partial PHY calibration are NOT handled at all. The effects of calling
-    /// this multiple times are unknown.
-    unsafe fn init(mut self) -> Self {
-        // Enable the power domain.
-        unsafe {
-            self.set_module_status(true);
-        }
-        #[cfg(esp32)]
-        esp_phy::set_mac_time_update_cb(|duration| {
-            let _ = MAC_TIME_OFFSET
-                .fetch_add(duration.as_micros(), core::sync::atomic::Ordering::Relaxed);
-        });
-        // Enable the modem clock.
-        let enable_mask = cfg_select! {
-            feature = "esp32" => 0x00000406,
-            feature = "esp32s2" => 0x000007cf,
-            _ => compile_error!("If you're adding a new chip, you have to adjust the modem clock enable mask.")
-        };
-        SYSCON::regs()
-            .wifi_clk_en()
-            .modify(|r, w| unsafe { w.bits(r.bits() | enable_mask) });
-        // Initialize the PHY.
-        self._phy_init_guard = Some(enable_phy());
-        unsafe {
-            self.reset_mac();
-            self.set_mac_state(true);
-            self.setup_mac();
-        }
-        self
     }
 
     // Interrupt handling
@@ -1057,7 +1063,7 @@ impl LowLevelDriver {
     ) {
         // Accessing the registers this way allows the compiler to optimize this better, and
         // since this is called from ISR code, we want this to be quick.
-        let wifi = LowLevelDriver::regs_internal();
+        let wifi = Self::regs_internal();
         let txq_state = wifi.txq_state();
         let (status_reg, clear_reg, queue_mask) = match tx_result {
             Ok(()) => (

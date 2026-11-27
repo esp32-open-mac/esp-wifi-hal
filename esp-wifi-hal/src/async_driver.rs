@@ -42,20 +42,26 @@ fn mac_handler() {
         let process_queue_closure = |queue: HardwareTxQueue, tx_queue_status| unsafe {
             HARDWARE_TX_RESULT_SIGNALS[queue.hardware_slot()].signal(cs, tx_queue_status);
             if tx_queue_status.is_err() {
-                LowLevelDriver::set_tx_queue_status(queue, HardwareTxQueueStatus::Disabled);
+                LowLevelDriver::<()>::set_tx_queue_status(queue, HardwareTxQueueStatus::Disabled);
             }
         };
         if cause.tx_success() {
             let tx_queue_status = Ok(());
-            unsafe { LowLevelDriver::process_tx_status(tx_queue_status, process_queue_closure) };
+            unsafe {
+                LowLevelDriver::<()>::process_tx_status(tx_queue_status, process_queue_closure)
+            };
         }
         if cause.tx_timeout() {
             let tx_queue_status = Err(ChannelAccessError::Timeout);
-            unsafe { LowLevelDriver::process_tx_status(tx_queue_status, process_queue_closure) };
+            unsafe {
+                LowLevelDriver::<()>::process_tx_status(tx_queue_status, process_queue_closure)
+            };
         }
         if cause.tx_collision() {
             let tx_queue_status = Err(ChannelAccessError::Collision);
-            unsafe { LowLevelDriver::process_tx_status(tx_queue_status, process_queue_closure) };
+            unsafe {
+                LowLevelDriver::<()>::process_tx_status(tx_queue_status, process_queue_closure)
+            };
         }
     })
 }
@@ -172,7 +178,7 @@ pub trait HasLowLevelDriver {
         // # Safety
         // The LL driver will be alive for 'res, which is at least as long, as the existance of
         // this struct.
-        unsafe { LowLevelDriver::mac_time() }
+        unsafe { LowLevelDriver::<()>::mac_time() }
     }
 
     /// Returns the current channel.
@@ -1166,7 +1172,7 @@ pub trait AsyncReceive<'res>: HasDmaList<'res> {
     /// you see any weird behavior, please open an issue.
     fn set_rx_status(&mut self, enabled: bool) {
         unsafe {
-            LowLevelDriver::set_rx_enable(enabled);
+            LowLevelDriver::<()>::set_rx_enable(enabled);
         }
     }
     /// Log stats about the DMA list.
@@ -1232,7 +1238,7 @@ impl<'res> WiFi<'res> {
         wifi_resources: &'res mut WiFiResources<BUFFER_COUNT>,
     ) -> Self {
         trace!("Initializing WiFi.");
-        let ll_driver = LowLevelDriver::new(wifi);
+        let ll_driver = LowLevelDriver::<()>::new(wifi);
 
         ll_driver.configure_interrupt(WiFiInterrupt::Mac, mac_handler);
 

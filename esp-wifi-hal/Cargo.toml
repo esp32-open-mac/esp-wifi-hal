@@ -39,6 +39,7 @@ log = { version = "0.4.28", optional = true }
 critical-section = "1.2.0"
 num = { version = "0.4.3", default-features = false }
 esp-wifi-rates = { version = "0.1.0" }
+futures-util = { version = "0.3.34", default-features = false }
 
 [profile.dev]
 # Rust debug is too slow.

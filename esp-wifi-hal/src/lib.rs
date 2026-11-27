@@ -105,5 +105,4 @@ pub mod prelude {
         INTERFACE_COUNT, KEY_SLOT_COUNT, MacProtocolError, RxFilterBank,
     };
     pub use crate::rates::*;
-    pub use crate::sync::DropGuard;
 }

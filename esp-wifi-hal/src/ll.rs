@@ -155,18 +155,15 @@ macro_rules! interrupt_cause_struct {
         #[repr(C)]
         pub struct $struct_name(u32);
         impl $struct_name {
-            #[inline]
             /// Get the raw interrupt cause.
             pub const fn raw_cause(&self) -> u32 {
                 self.0
             }
-            #[inline]
             /// Is there no known cause for the interrupt.
             pub fn is_empty(&self) -> bool {
                 self.0 == 0
             }
             $(
-                #[inline]
                 $(#[$function_meta])*
                 pub fn $function_name(&self) -> bool {
                     (self.0 & cause_bitmask!($mask)) != 0
@@ -368,7 +365,6 @@ impl EdcaAccessCategory {
     pub const DEFAULT_MANAGEMENT_QUEUE: HardwareTxQueue =
         HardwareTxQueue::Edcaf(EdcaAccessCategory::Voice);
 
-    #[inline]
     /// Get the default contention window exponent range.
     ///
     /// See 9-194 in IEEE 802.11-2024, which applies to us, as we're probably not a
@@ -381,7 +377,6 @@ impl EdcaAccessCategory {
             EdcaAccessCategory::Voice => 2..11,
         }
     }
-    #[inline]
     /// Get the IEEE 802.11 Access Category Index (ACI).
     pub const fn access_category_index(&self) -> usize {
         match *self {
@@ -391,7 +386,6 @@ impl EdcaAccessCategory {
             Self::Voice => 3,
         }
     }
-    #[inline]
     /// Convert the Access Category Index (ACI) into our AC type.
     pub const fn from_access_category_index(access_category_index: usize) -> Option<Self> {
         Some(match access_category_index {
@@ -402,7 +396,6 @@ impl EdcaAccessCategory {
             _ => return None,
         })
     }
-    #[inline]
     /// Get the hardware slot number.
     ///
     /// NOTE: This slot numbering does not line up, with the one used by Espressif, as we index the
@@ -413,7 +406,6 @@ impl EdcaAccessCategory {
     pub const fn hardware_slot(&self) -> usize {
         *self as usize
     }
-    #[inline]
     /// Get the EDCA queue from the slot number.
     ///
     /// NOTE: This slot numbering does not line up, with the one used by Espressif, as we index the
@@ -449,7 +441,6 @@ pub enum HardwareTxQueue {
     Edcaf(EdcaAccessCategory),
 }
 impl HardwareTxQueue {
-    #[inline]
     /// Get the default AIFSN for the TX queue.
     ///
     /// See 9-194 in IEEE 802.11-2024, which applies to us, as we're probably not a
@@ -466,7 +457,6 @@ impl HardwareTxQueue {
             1
         }
     }
-    #[inline]
     /// Get the hardware slot number.
     ///
     /// NOTE: This slot numbering does not line up, with the one used by Espressif, as we index the
@@ -480,7 +470,6 @@ impl HardwareTxQueue {
             Self::Edcaf(access_category) => access_category.hardware_slot(),
         }
     }
-    #[inline]
     /// Get the queue from the slot number.
     ///
     /// NOTE: This slot numbering does not line up, with the one used by Espressif, as we index the
@@ -497,7 +486,6 @@ impl HardwareTxQueue {
             None
         }
     }
-    #[inline]
     /// Is the queue an EDCA queue.
     pub const fn is_edca(&self) -> bool {
         matches!(self, Self::Edcaf(_))
@@ -727,7 +715,6 @@ impl<PhyTypeState> LowLevelDriver<PhyTypeState> {
         // Spin until the MAC is no longer ready.
         while !intialized && Self::regs_internal().ctrl().read().bits() & MAC_READY_MASK != 0 {}
     }
-    #[inline]
     /// Setup relevant blocks of the MAC.
     ///
     /// # Safety
@@ -807,7 +794,6 @@ impl<PhyTypeState> LowLevelDriver<PhyTypeState> {
 
     // RX
 
-    #[inline]
     /// Enable or disable the receiving of frames.
     ///
     /// # Safety
@@ -817,7 +803,6 @@ impl<PhyTypeState> LowLevelDriver<PhyTypeState> {
             .rx_ctrl()
             .modify(|_, w| w.rx_enable().bit(enable_rx));
     }
-    #[inline]
     /// Check if RX is enabled.
     ///
     /// We don't know, if this influences the RF frontend in any way.
@@ -1051,7 +1036,6 @@ impl<PhyTypeState> LowLevelDriver<PhyTypeState> {
                     .bit(other_frames)
             });
     }
-    #[inline]
     /// Setup RX filtering.
     ///
     /// This will bring the filters to a known-good state, by enabling filtering for unicast and
@@ -1119,7 +1103,6 @@ impl<PhyTypeState> LowLevelDriver<PhyTypeState> {
             queue_mask <<= 1;
         }
     }
-    #[inline]
     /// Configure the status of a TX slot.
     ///
     /// # Safety
@@ -1136,16 +1119,14 @@ impl<PhyTypeState> LowLevelDriver<PhyTypeState> {
                     .bit(queue_status.enabled())
             });
     }
-    #[inline]
     /// Start transmission for a queue.
     ///
-    /// TODO: Investigate what happens, if the DMA descriptor pointer ist zero.
+    /// TODO: Investigate what happens, if the DMA descriptor pointer is zero.
     pub fn start_tx_queue(&self, queue: HardwareTxQueue) {
         unsafe {
             Self::set_tx_queue_status(queue, HardwareTxQueueStatus::Ready);
         }
     }
-    #[inline]
     /// Mark the transmission on a queue as done.
     pub fn tx_done(&self, queue: HardwareTxQueue) {
         unsafe {
@@ -1156,7 +1137,6 @@ impl<PhyTypeState> LowLevelDriver<PhyTypeState> {
             .plcp0()
             .reset();
     }
-    #[inline]
     /// Returns the result of a transmission from the perspective of the MAC protocol.
     ///
     /// NOTE: This does not indicate [ChannelAccessError]'s, as those are indicated through the
@@ -1203,7 +1183,6 @@ impl<PhyTypeState> LowLevelDriver<PhyTypeState> {
             _ => Err(MacProtocolError::Unknown { error, sub_error }),
         }
     }
-    #[inline]
     /// Set parameters for channel access.
     ///
     /// We aren't really sure about any of these.
@@ -1226,7 +1205,6 @@ impl<PhyTypeState> LowLevelDriver<PhyTypeState> {
                     .bits(aifsn as _)
             });
     }
-    #[inline]
     /// Configure the PLCP0 register for a TX queue.
     pub fn set_plcp0(
         &self,
@@ -1256,7 +1234,6 @@ impl<PhyTypeState> LowLevelDriver<PhyTypeState> {
                 .modify(|r, w| unsafe { w.bits(r.bits() | 0x0800_0000) });
         }
     }
-    #[inline]
     /// Configure the PLCP1 register for a TX queue.
     ///
     /// We are not 100% sure, that our assumption about the bandwidth config is correct.
@@ -1290,7 +1267,6 @@ impl<PhyTypeState> LowLevelDriver<PhyTypeState> {
                     .set_bit()
             });
     }
-    #[inline]
     /// Configure the PLCP2 register for a TX queue.
     ///
     /// Currently this doesn't do much, except setting a bit with unknown meaning to one.
@@ -1299,7 +1275,6 @@ impl<PhyTypeState> LowLevelDriver<PhyTypeState> {
             .plcp2(queue.hardware_slot())
             .write(|w| w.unknown().set_bit());
     }
-    #[inline]
     /// Set the duration for a TX queue.
     pub fn set_duration(&self, queue: HardwareTxQueue, duration: u16) {
         let duration = duration as u32;
@@ -1307,7 +1282,6 @@ impl<PhyTypeState> LowLevelDriver<PhyTypeState> {
             .duration(queue.hardware_slot())
             .write(|w| unsafe { w.bits(duration | (duration << 16)) });
     }
-    #[inline]
     /// Configure the HT related register for a TX queue.
     pub fn set_ht_parameters(
         &self,
@@ -1333,7 +1307,6 @@ impl<PhyTypeState> LowLevelDriver<PhyTypeState> {
 
     // Crypto
 
-    #[inline]
     /// Initialize hardware cryptography.
     ///
     /// This is pretty much the same as `hal_crypto_init`, except we init crypto for all

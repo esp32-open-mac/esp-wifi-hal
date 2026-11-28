@@ -8,7 +8,7 @@ use esp_backtrace as _;
 use esp_hal::efuse::base_mac_address;
 use esp_rtos::main;
 use esp_wifi_hal::prelude::*;
-use examples::{common_init, embassy_init, get_test_channel, wifi_init};
+use examples::{common_init, embassy_init, get_test_channel, mk_static, wifi_init};
 use ieee80211::{
     common::{CapabilitiesInformation, SequenceControl, TU},
     element_chain,
@@ -24,17 +24,20 @@ use ieee80211::{
 
 const SSID: &str = "The cake is a lie.";
 
+esp_bootloader_esp_idf::esp_app_desc!();
 #[main]
 async fn main(_spawner: Spawner) {
     let peripherals = common_init();
-    embassy_init(peripherals.TIMG0, peripherals.SW_INTERRUPT);
+    embassy_init(peripherals.TIMG0, peripherals.FROM_CPU_INTR0);
     let mut wifi = wifi_init(peripherals.WIFI);
 
     let _ = wifi.set_channel(get_test_channel());
     let module_mac_address: [u8; 6] = base_mac_address().as_bytes().try_into().unwrap();
+    wifi.set_filter(0, RxFilterBank::Bssid, module_mac_address)
+        .unwrap();
     let module_mac_address = MACAddress::new(module_mac_address);
     let mut beacon_ticker = Ticker::every(Duration::from_micros(TU.as_micros() as u64 * 100));
-    let mut buffer = [0u8; 300];
+    let buffer = mk_static!([u8; 300], [0u8; 300]);
     loop {
         let frame = BeaconFrame {
             header: ManagementFrameHeader {
@@ -74,22 +77,22 @@ async fn main(_spawner: Spawner) {
             },
         };
         let written = buffer.pwrite(frame, 0).unwrap();
-        wifi
-            .transmit_oneshot(
-                0,
-                &TxPlcpParameters {
-                    rate: OfdmRate::Mbits6.into(),
-                    ..Default::default()
-                },
-                &TxMacParameters {
-                    override_seq_num: true,
-                    ..Default::default()
-                },
-                HardwareTxQueue::Beacon,
-                &mut buffer[..written],
-            )
-            .await
-            .unwrap();
+        wifi.transmit_oneshot(
+            0,
+            &TxPlcpParameters {
+                rate: OfdmRate::Mbits6.into(),
+                ..Default::default()
+            },
+            &TxMacParameters {
+                override_seq_num: true,
+                ..Default::default()
+            },
+            HardwareTxQueue::Beacon,
+            &mut buffer[..written],
+        )
+        .unwrap()
+        .await
+        .unwrap();
         beacon_ticker.next().await;
     }
 }

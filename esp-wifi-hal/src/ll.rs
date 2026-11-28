@@ -2,9 +2,10 @@
 //!
 //! All functions in this module are unsafe, since their effect may be very context dependent.
 use core::{
+    fmt::Debug,
     iter::IntoIterator,
     marker::PhantomData,
-    ops::{Deref, RangeInclusive},
+    ops::{Deref, Range},
     pin::Pin,
     ptr::{NonNull, with_exposed_provenance_mut},
 };
@@ -150,7 +151,7 @@ macro_rules! interrupt_cause_struct {
     }) => {
         $(#[$struct_meta])*
         #[cfg_attr(feature = "defmt", derive(defmt::Format))]
-        #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+        #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
         #[repr(C)]
         pub struct $struct_name(u32);
         impl $struct_name {
@@ -171,6 +172,13 @@ macro_rules! interrupt_cause_struct {
                     (self.0 & cause_bitmask!($mask)) != 0
                 }
             )*
+        }
+        impl Debug for $struct_name {
+            fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+                f.debug_tuple(stringify!($struct_name))
+                    .field(&format_args!("0x{:08x}", self.0))
+                    .finish()
+            }
         }
     };
 }
@@ -205,7 +213,7 @@ interrupt_cause_struct! {
         ///
         /// NOTE: This is an unconfirmed assumption.
         tbtt => [@chip(esp32s2) 0x1e],
-        /// We don't know them meaning of this yet.
+        /// We don't know the meaning of this yet.
         tsf_timer => [@chip(esp32s2) 0x1e0]
     }
 }
@@ -365,12 +373,12 @@ impl EdcaAccessCategory {
     ///
     /// See 9-194 in IEEE 802.11-2024, which applies to us, as we're probably not a
     /// sensor STA and don't do OCB.
-    pub const fn default_cw_exponent_range(&self) -> RangeInclusive<u8> {
+    pub const fn default_cw_exponent_range(&self) -> Range<u8> {
         match self {
-            EdcaAccessCategory::Background => 4..=10,
-            EdcaAccessCategory::BestEffort => 4..=10,
-            EdcaAccessCategory::Video => 3..=10,
-            EdcaAccessCategory::Voice => 2..=10,
+            EdcaAccessCategory::Background => 4..11,
+            EdcaAccessCategory::BestEffort => 4..11,
+            EdcaAccessCategory::Video => 3..11,
+            EdcaAccessCategory::Voice => 2..11,
         }
     }
     #[inline]
@@ -1078,7 +1086,7 @@ impl<PhyTypeState> LowLevelDriver<PhyTypeState> {
         // since this is called from ISR code, we want this to be quick.
         let wifi = Self::regs_internal();
         let txq_state = wifi.txq_state();
-        let (status_reg, clear_reg, queue_mask) = match tx_result {
+        let (status_reg, clear_reg, mut queue_mask) = match tx_result {
             Ok(()) => (
                 txq_state.tx_complete_status().as_ptr(),
                 txq_state.tx_complete_clear().as_ptr(),
@@ -1097,18 +1105,18 @@ impl<PhyTypeState> LowLevelDriver<PhyTypeState> {
         };
         let raw_status = unsafe { status_reg.read_volatile() };
         for queue in 0..5 {
-            if !check_bit!(raw_status, queue_mask) {
-                continue;
+            if check_bit!(raw_status, queue_mask) {
+                // For some reason the slot numbering needs to be reversed when working with the
+                // interrupt cause register.
+                (f)(
+                    HardwareTxQueue::from_hardware_slot(4 - queue).unwrap(),
+                    tx_result,
+                );
+                unsafe {
+                    clear_reg.write_volatile(clear_reg.read_volatile() | (queue_mask << queue));
+                };
             }
-            // For some reason the slot numbering needs to be reversed when working with the
-            // interrupt cause register.
-            (f)(
-                HardwareTxQueue::from_hardware_slot(4 - queue).unwrap(),
-                tx_result,
-            );
-            unsafe {
-                clear_reg.write_volatile(clear_reg.read_volatile() | (queue_mask << queue));
-            };
+            queue_mask <<= 1;
         }
     }
     #[inline]
@@ -1206,7 +1214,6 @@ impl<PhyTypeState> LowLevelDriver<PhyTypeState> {
         backoff_slots: usize,
         aifsn: usize,
     ) {
-        trace!("AIFSN: {} Backoff Slots: {}", aifsn, backoff_slots);
         Self::regs_internal()
             .tx_slot_config(queue.hardware_slot())
             .config()

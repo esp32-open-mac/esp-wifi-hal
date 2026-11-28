@@ -23,7 +23,7 @@ const SSID: &str = "BEACON TSF HIL TEST";
 #[main]
 async fn main(_spawner: Spawner) {
     let peripherals = common_init();
-    embassy_init(peripherals.TIMG0, peripherals.SW_INTERRUPT);
+    embassy_init(peripherals.TIMG0, peripherals.FROM_CPU_INTR0);
     let mut wifi = wifi_init(peripherals.WIFI);
 
     let mut beacon_ticker = Ticker::every(Duration::from_micros(TU.as_micros() as u64 * 100));
@@ -67,6 +67,7 @@ async fn main(_spawner: Spawner) {
                 HardwareTxQueue::Beacon,
                 &mut buffer[..written],
             )
+            .unwrap()
             .await
             .unwrap();
             beacon_ticker.next().await;

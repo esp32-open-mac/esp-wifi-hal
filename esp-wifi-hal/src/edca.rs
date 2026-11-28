@@ -1,11 +1,11 @@
-use core::ops::RangeInclusive;
+use core::ops::Range;
 
 use esp_hal::rng::Rng;
 use macro_bits::bit;
 
 pub struct EdcaContentionState {
     /// Range of contention window exponents.
-    contention_window_exponent_range: RangeInclusive<u8>,
+    contention_window_exponent_range: Range<u8>,
 
     /// Current contention window
     current_cw: u32,
@@ -16,12 +16,12 @@ pub struct EdcaContentionState {
     long_retry_count: u8,
 }
 impl EdcaContentionState {
-    pub fn new(contention_window_exponent_range: RangeInclusive<u8>) -> Option<Self> {
+    pub fn new(contention_window_exponent_range: Range<u8>) -> Option<Self> {
         if contention_window_exponent_range.is_empty() {
             return None;
         }
         Some(Self {
-            current_cw: bit!(*contention_window_exponent_range.start() as usize) - 1,
+            current_cw: bit!(contention_window_exponent_range.start as usize) - 1,
             contention_window_exponent_range,
 
             short_retry_count: 0,
@@ -36,7 +36,7 @@ impl EdcaContentionState {
         // Clamp the CW to the end of the range.
         self.current_cw = self
             .current_cw
-            .min((1 << *self.contention_window_exponent_range.end() as usize) - 1);
+            .min((1 << (self.contention_window_exponent_range.end as usize - 1)) - 1);
     }
     /// Increment the short retry count.
     pub fn increment_src(&mut self) {

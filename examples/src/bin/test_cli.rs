@@ -240,6 +240,7 @@ async fn beacon_command<'a>(
             HardwareTxQueue::Beacon,
             &mut buf[..written],
         )
+        .unwrap()
         .await
         .unwrap();
         beacon_interval.next().await;
@@ -437,7 +438,7 @@ async fn s_pol_command<'a>(
         let _ = writeln!(uart0_tx, "Couldn't parse RX policy.");
         return;
     };
-    let regs = unsafe { LowLevelDriver::regs() };
+    let regs = unsafe { LowLevelDriver::<()>::regs() };
     let _ = writeln!(
         uart0_tx,
         "Previous RX policy: {:#08x}",
@@ -596,12 +597,13 @@ fn find_last_codepoint(bytes: &[u8]) -> usize {
     0
 }
 */
+esp_bootloader_esp_idf::esp_app_desc!();
 #[esp_rtos::main]
 async fn main(_spawner: Spawner) {
     heap_allocator!(size: 32 * 1024);
 
     let peripherals = common_init();
-    embassy_init(peripherals.TIMG0, peripherals.SW_INTERRUPT);
+    embassy_init(peripherals.TIMG0, peripherals.FROM_CPU_INTR0);
     let mut wifi = wifi_init(peripherals.WIFI);
 
     #[cfg(feature = "esp32")]

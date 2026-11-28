@@ -2,8 +2,7 @@
 #![no_std]
 
 use esp_hal::{
-    interrupt::software::SoftwareInterruptControl,
-    peripherals::{Peripherals, SW_INTERRUPT, TIMG0, WIFI},
+    peripherals::{FROM_CPU_INTR0, Peripherals, TIMG0, WIFI},
     timer::timg::TimerGroup,
 };
 use esp_wifi_hal::prelude::*;
@@ -70,18 +69,18 @@ pub fn insert_key(
         MACAddress(address)
     );
 }
+#[inline(never)]
 pub fn common_init() -> Peripherals {
-    esp_bootloader_esp_idf::esp_app_desc!();
     let peripherals = esp_hal::init(esp_hal::Config::default());
     esp_println::logger::init_logger_from_env();
 
     peripherals
 }
-pub fn embassy_init(timg0: TIMG0<'static>, sw_interrupt: SW_INTERRUPT<'static>) {
+pub fn embassy_init(timg0: TIMG0<'static>, from_cpu_intr0: FROM_CPU_INTR0<'static>) {
     let timg0 = TimerGroup::<'static>::new(timg0);
-    let sw_interrupt_control = SoftwareInterruptControl::new(sw_interrupt);
-    esp_rtos::start(timg0.timer0, sw_interrupt_control.software_interrupt0);
+    esp_rtos::start(timg0.timer0, from_cpu_intr0);
 }
+#[inline(never)]
 pub fn wifi_init<'a>(wifi: WIFI<'a>) -> WiFi<'a> {
     static WIFI_RESOURCES: StaticCell<WiFiResources<10>> = StaticCell::new();
     WiFi::new(wifi, WIFI_RESOURCES.init(WiFiResources::new()))
@@ -90,6 +89,7 @@ pub fn wifi_init<'a>(wifi: WIFI<'a>) -> WiFi<'a> {
 #[macro_export]
 macro_rules! mk_static {
     ($t:ty,$val:expr) => {{
+        #[unsafe(link_section = "dram2_uninit")]
         static STATIC_CELL: static_cell::StaticCell<$t> = static_cell::StaticCell::new();
         #[deny(unused_attributes)]
         let x = STATIC_CELL.init_with(|| ($val));

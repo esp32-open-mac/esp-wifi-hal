@@ -24,7 +24,7 @@ use ieee80211::{
 #[esp_rtos::main]
 async fn main(_spawner: Spawner) {
     let peripherals = common_init();
-    embassy_init(peripherals.TIMG0, peripherals.SW_INTERRUPT);
+    embassy_init(peripherals.TIMG0, peripherals.FROM_CPU_INTR0);
     let mut wifi = wifi_init(peripherals.WIFI);
 
     let module_mac_address: [u8; 6] = base_mac_address().as_bytes().try_into().unwrap();

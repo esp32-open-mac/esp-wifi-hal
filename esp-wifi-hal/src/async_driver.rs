@@ -1,4 +1,4 @@
-use core::{cell::RefCell, future::Future, ops::RangeInclusive, pin::Pin};
+use core::{cell::RefCell, future::Future, ops::Range, pin::Pin};
 use futures_util::{FutureExt, future::Fuse};
 use portable_atomic::{AtomicU8, AtomicU16, Ordering};
 
@@ -33,6 +33,7 @@ fn mac_handler() {
     if cause.is_empty() {
         return;
     }
+    trace!("{cause:?}");
     #[cfg(esp32)]
     if cause.watchdog_panic() {
         use crate::ffi::wdev_process_panic_watchdog;
@@ -508,7 +509,7 @@ pub enum TxErrorBehaviour<'a> {
     /// Retry as many times, as specified.
     ///
     /// With the same rate.
-    RetryUntil(u8),
+    RetryUntil(usize),
     /// Retry with the specified rates.
     ///
     /// Rate control algorithms like this.
@@ -528,7 +529,7 @@ impl<'a> TxErrorBehaviour<'a> {
         'b: 'a,
     {
         let tx_attempts = match self {
-            Self::RetryUntil(retries) => *retries as usize + 1,
+            Self::RetryUntil(retries) => *retries + 1,
             Self::MultiRateRetry(rates) => rates.len(),
             Self::Drop => 1,
         };
@@ -565,7 +566,7 @@ pub struct EdcaParameters {
     /// Range of allowed contention window exponents.
     ///
     /// The default is `4..=10`, which is equal to a minimum CW of 15 and a maximum of 1023.
-    pub contention_window_exponent_range: Option<RangeInclusive<u8>>,
+    pub contention_window_exponent_range: Option<Range<u8>>,
     /// Override the queue default AIFSN.
     pub aifsn: Option<u8>,
 }
@@ -795,7 +796,6 @@ mod private {
             let Poll::Ready(result) = critical_section::with(|cs| {
                 HARDWARE_TX_RESULT_SIGNALS[self.queue.hardware_slot()].poll(cs, cx)
             }) else {
-                trace!("Poll pending.");
                 return Poll::Pending;
             };
 
@@ -823,6 +823,16 @@ mod private {
             });
         }
     }
+
+    struct RetryTransmitFutureInternal<'a> {
+        ll_driver: LowLevelDriverRef<'a>,
+        interface: u8,
+        plcp_parameters: &'a TxPlcpParameters,
+        mac_parameters: &'a TxMacParameters,
+        error_behaviour: TxErrorBehaviour<'a>,
+        queue: HardwareTxQueue,
+        dma_descriptor: Pin<&'a mut DmaDescriptor>,
+    }
     /// Extends the low level driver with the asynchronous transmission system.
     pub trait AsyncTransmitExt: HasLowLevelDriver {
         #[allow(clippy::too_many_arguments)]
@@ -837,7 +847,6 @@ mod private {
             extracted_parameters: ExtractedParameters,
             edca_tx_parameters: EdcaTxParameters,
         ) {
-            trace!("{extracted_parameters:?} {edca_tx_parameters:?}");
             // To setup a frame for transmission, we have to do a few things with the hardware.
             // 1. Configure channel access parameters, like the medium access timeout (unsure), as
             //    well as the number of AIFS and backoff slots.
@@ -901,6 +910,10 @@ mod private {
         ) -> RawTransmitFuture<'a> {
             let ll_driver = unsafe { self.ll_driver_ref() };
 
+            // This compensates for other slots being marked as done, without it being used at all.
+            critical_section::with(|cs| {
+                HARDWARE_TX_RESULT_SIGNALS[queue.hardware_slot()].reset(cs)
+            });
             // Setup the frame for transmission. We'll start TX a little later.
             self.setup_tx(
                 interface,
@@ -912,10 +925,6 @@ mod private {
                 edca_tx_parameters,
             );
 
-            // This compensates for other slots being marked as done, without it being used at all.
-            critical_section::with(|cs| {
-                HARDWARE_TX_RESULT_SIGNALS[queue.hardware_slot()].reset(cs)
-            });
             ll_driver.start_tx_queue(queue);
 
             // This weird construction ensures, that the transmission gets setup and started
@@ -978,7 +987,6 @@ mod private {
             mut dma_descriptor: Pin<&'a mut DmaDescriptor>,
             mpdu_buf: &mut [u8],
         ) -> Result<RawTransmitFuture<'a>, TxError> {
-            trace!("Started TX");
             let extracted_parameters =
                 self.prepare_frame_for_tx(interface, mac_parameters, mpdu_buf)?;
             Self::prepare_dma_descriptor_for_tx(mpdu_buf, dma_descriptor.deref_mut());

@@ -1526,9 +1526,3 @@ impl<'res> HasDmaList<'res> for WiFi<'res> {
 }
 impl AsyncTransmitExt for WiFi<'_> {}
 impl<'res> AsyncReceive<'res> for WiFi<'res> {}
-
-impl Drop for WiFi<'_> {
-    fn drop(&mut self) {
-        // We don't have proper drop handling yet.
-    }
-}

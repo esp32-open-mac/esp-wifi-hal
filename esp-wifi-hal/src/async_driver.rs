@@ -1286,7 +1286,7 @@ pub struct SplitDriverComponents<'res> {
 pub struct WiFi<'res> {
     dma_list: &'res blocking_mutex::Mutex<DefaultRawMutex, RefCell<DmaList>>,
     ll_driver: LowLevelDriverRef<'res>,
-    tx_dma_descriptors: Option<&'res mut [DmaDescriptor; 5]>,
+    tx_dma_descriptors: &'res mut [DmaDescriptor; 5],
 }
 impl<'res> WiFi<'res> {
     /// Initialize the WiFi peripheral.
@@ -1307,27 +1307,22 @@ impl<'res> WiFi<'res> {
         let mut temp = Self {
             ll_driver,
             dma_list,
-            tx_dma_descriptors: Some(tx_dma_descriptors),
+            tx_dma_descriptors,
         };
         temp.set_channel(1).unwrap();
         temp
     }
     /// Split the driver into logical units, that can safely control their portion of the hardware.
-    pub fn split(mut self) -> SplitDriverComponents<'res> {
+    pub fn split(self) -> SplitDriverComponents<'res> {
         let mut i = 0;
-        let tx_queue_endpoints =
-            self.tx_dma_descriptors
-                .take()
-                .unwrap()
-                .each_mut()
-                .map(|dma_descriptor| {
-                    i += 1;
-                    TxQueueEndpoint {
-                        ll_driver: self.ll_driver,
-                        queue: HardwareTxQueue::from_hardware_slot(i - 1).unwrap(),
-                        dma_descriptor,
-                    }
-                });
+        let tx_queue_endpoints = self.tx_dma_descriptors.each_mut().map(|dma_descriptor| {
+            i += 1;
+            TxQueueEndpoint {
+                ll_driver: self.ll_driver,
+                queue: HardwareTxQueue::from_hardware_slot(i - 1).unwrap(),
+                dma_descriptor,
+            }
+        });
         SplitDriverComponents {
             rx_interface_controllers: core::array::from_fn(|i| RxInterfaceController {
                 ll_driver: self.ll_driver,
@@ -1345,7 +1340,6 @@ impl<'res> WiFi<'res> {
             },
         }
     }
-    #[inline(never)]
     /// Transmit a frame.
     ///
     /// Returns the amount of retries.
@@ -1375,7 +1369,7 @@ impl<'res> WiFi<'res> {
             mac_parameters,
             error_behaviour,
             queue,
-            Pin::new(self.tx_dma_descriptors.as_mut().unwrap().each_mut()[queue.hardware_slot()]),
+            Pin::new(&mut self.tx_dma_descriptors[queue.hardware_slot()]),
             mpdu_buf,
         )
     }
@@ -1402,7 +1396,7 @@ impl<'res> WiFi<'res> {
             plcp_parameters,
             mac_parameters,
             queue,
-            Pin::new(self.tx_dma_descriptors.as_mut().unwrap().each_mut()[queue.hardware_slot()]),
+            Pin::new(&mut self.tx_dma_descriptors[queue.hardware_slot()]),
             mpdu_buf,
         )
     }

@@ -40,6 +40,10 @@ impl TxResultSignalState {
             Poll::Pending
         }
     }
+    /// Register a waker.
+    pub fn register_waker(&mut self, w: &Waker) {
+        self.waker.register(w);
+    }
 }
 /// A primitive for signaling the status of a TX slot.
 pub struct HardwareTxResultSignal {
@@ -82,6 +86,9 @@ impl HardwareTxResultSignal {
         cx: &mut Context<'_>,
     ) -> Poll<Result<(), ChannelAccessError>> {
         unsafe { self.access_inner(cs, |ref_mut| ref_mut.poll(cx)) }
+    }
+    pub fn register_waker(&self, cs: CriticalSection<'_>, w: &Waker) {
+        unsafe { self.access_inner(cs, |ref_mut| ref_mut.register_waker(w)) }
     }
 }
 

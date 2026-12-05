@@ -37,6 +37,10 @@ impl TxResultSignal {
             Poll::Pending
         }
     }
+    /// Register a waker.
+    pub fn register_waker(&mut self, w: &Waker) {
+        self.waker.register(w);
+    }
 }
 
 /// A synchronization primitive, which allows queueing a number signals, to be awaited.

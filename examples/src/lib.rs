@@ -3,7 +3,7 @@
 
 use esp_hal::{
     Blocking,
-    peripherals::{FROM_CPU_INTR0, Peripherals, TIMG0, WIFI},
+    peripherals::{TIMG0, WIFI},
     timer::timg::TimerGroup,
     uart::UartTx,
 };

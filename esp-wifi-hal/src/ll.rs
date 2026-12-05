@@ -27,6 +27,7 @@ cfg_select! {
 }
 
 use esp_phy::{PhyInitGuard, enable_phy};
+use esp_wifi_rates::{HtRate, Tx};
 use macro_bits::check_bit;
 
 use crate::{
@@ -1131,10 +1132,6 @@ impl<PhyTypeState> LowLevelDriver<PhyTypeState> {
         unsafe {
             Self::set_tx_queue_status(queue, HardwareTxQueueStatus::Disabled);
         }
-        Self::regs_internal()
-            .tx_slot_config(queue.hardware_slot())
-            .plcp0()
-            .reset();
     }
     /// Returns the result of a transmission from the perspective of the MAC protocol.
     ///
@@ -1206,6 +1203,15 @@ impl<PhyTypeState> LowLevelDriver<PhyTypeState> {
                     .bits(aifsn as _)
             });
     }
+    /// Modifies the configured backoff slots for a queue.
+    ///
+    /// Used for changing the backoff between retransmits.
+    pub fn modify_backoff_slots(&self, queue: HardwareTxQueue, backoff_slots: usize) {
+        Self::regs_internal()
+            .tx_slot_config(queue.hardware_slot())
+            .config()
+            .modify(|_, w| unsafe { w.backoff_time().bits(backoff_slots as _) });
+    }
     /// Configure the PLCP0 register for a TX queue.
     ///
     /// This will overwrite the register entirely.
@@ -1270,6 +1276,19 @@ impl<PhyTypeState> LowLevelDriver<PhyTypeState> {
                     .set_bit()
             });
     }
+    /// Reconfigure the PLCP1 register with a different rate.
+    ///
+    /// This is used to reconfigure the rate for retransmitts, while keeping the other params.
+    pub fn modify_plcp1_rate(&self, queue: HardwareTxQueue, rate: TxPhyRate) {
+        Self::regs_internal()
+            .plcp1(queue.hardware_slot())
+            .modify(|_, w| unsafe {
+                w.rate()
+                    .bits(rate.as_hardware_rate())
+                    .is_80211_n()
+                    .bit(matches!(rate, TxPhyRate::Ht(_)))
+            });
+    }
     /// Configure the PLCP2 register for a TX queue.
     ///
     /// This will overwrite the register entirely.
@@ -1293,18 +1312,17 @@ impl<PhyTypeState> LowLevelDriver<PhyTypeState> {
     pub fn set_ht_parameters(
         &self,
         queue: HardwareTxQueue,
-        mcs: u8,
-        is_short_gi: bool,
+        ht_rate: HtRate<Tx>,
         frame_length: usize,
     ) {
         Self::regs_internal()
             .ht_sig(queue.hardware_slot())
             .write(|w| unsafe {
                 w.bits(
-                    (mcs as u32 & 0b111)
+                    (ht_rate.mcs_index() as u32 & 0b111)
                         | ((frame_length as u32 & 0xffff) << 8)
                         | (0b111 << 24)
-                        | ((is_short_gi as u32) << 31),
+                        | ((ht_rate.short_gi() as u32) << 31),
                 )
             });
         Self::regs_internal()

@@ -915,7 +915,11 @@ mod private {
     }
     impl Future for TransmitFutureInternal<'_> {
         type Output = Result<(), TxError>;
-        #[inline(never)]
+        #[cfg_attr(
+            all(feature = "never_inline_poll", not(feature = "poll_in_ram")),
+            inline(never)
+        )]
+        #[cfg_attr(feature = "poll_in_ram", esp_hal::ram)]
         fn poll(
             self: Pin<&mut Self>,
             cx: &mut core::task::Context<'_>,
@@ -1016,7 +1020,11 @@ mod private {
     }
     impl Future for TransmitRetryFutureInternal<'_> {
         type Output = Result<u8, TxError>;
-        #[inline(never)]
+        #[cfg_attr(
+            all(feature = "never_inline_poll", not(feature = "poll_in_ram")),
+            inline(never)
+        )]
+        #[cfg_attr(feature = "poll_in_ram", esp_hal::ram)]
         fn poll(mut self: Pin<&mut Self>, cx: &mut core::task::Context<'_>) -> Poll<Self::Output> {
             let Poll::Ready(result) = self.current_tx_future.poll_unpin(cx) else {
                 return Poll::Pending;
@@ -1255,6 +1263,11 @@ mod private {
     }
     impl<'res> Future for ReceiveFutureInternal<'res> {
         type Output = BorrowedBuffer<'res>;
+        #[cfg_attr(
+            all(feature = "never_inline_poll", not(feature = "poll_in_ram")),
+            inline(never)
+        )]
+        #[cfg_attr(feature = "poll_in_ram", esp_hal::ram)]
         fn poll(self: Pin<&mut Self>, cx: &mut core::task::Context<'_>) -> Poll<Self::Output> {
             SYNC_STATE.with(|sync_state| {
                 // Using named blocks prevents a ton of nesting here.

@@ -1,6 +1,4 @@
 use core::ops::Range;
-
-use esp_hal::rng::Rng;
 use macro_bits::bit;
 
 pub struct EdcaContentionState {
@@ -57,6 +55,6 @@ impl EdcaContentionState {
     }
     /// Randomise a number of backoff slots.
     pub fn random_backoff_slot_count(&self) -> usize {
-        (Rng::new().random() & self.current_cw) as usize
+        (unsafe { crate::esp_pac::RNG::steal() }.data().read().bits() & self.current_cw) as usize
     }
 }

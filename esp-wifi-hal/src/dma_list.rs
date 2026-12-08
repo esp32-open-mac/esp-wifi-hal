@@ -1,4 +1,4 @@
-use crate::ll::LowLevelDriver;
+use crate::ll::LowLevelDriverRef;
 use core::{mem::MaybeUninit, ptr::NonNull};
 
 use esp_hal::dma::{DmaDescriptor, DmaDescriptorFlags, Owner};
@@ -20,7 +20,7 @@ impl DmaDescriptorExt for DmaDescriptor {
             .unwrap_or_default();
     }
 }
-
+/// Buffers and DMA descriptors for RX.
 pub struct DmaBufferSlab<const BUFFER_COUNT: usize, const BUFFER_SIZE: usize> {
     buffers: [MaybeUninit<[u8; BUFFER_SIZE]>; BUFFER_COUNT],
     dma_descriptors: [MaybeUninit<DmaDescriptor>; BUFFER_COUNT],
@@ -33,14 +33,17 @@ impl<const BUFFER_COUNT: usize, const BUFFER_SIZE: usize> DmaBufferSlab<BUFFER_C
             "BUFFER_SIZE needs to be at least 1600 bytes"
         );
     };
-
+    /// Create a new [DmaBufferSlab].
+    ///
+    /// This will zero the buffers
     pub const fn new() -> Self {
         Self {
             buffers: [MaybeUninit::zeroed(); BUFFER_COUNT],
             dma_descriptors: [MaybeUninit::uninit(); BUFFER_COUNT],
         }
     }
-    pub unsafe fn init(&mut self) -> (NonNull<DmaDescriptor>, NonNull<DmaDescriptor>) {
+    /// Initialized the slab.
+    pub unsafe fn init(&'static mut self) -> (NonNull<DmaDescriptor>, NonNull<DmaDescriptor>) {
         // We iterate over and initialize the DMA descriptors in reverse, so that we can set the
         // `next` field directly.
         let mut init_iter = self.dma_descriptors.iter_mut().enumerate().rev().scan(
@@ -77,14 +80,14 @@ impl<const BUFFER_COUNT: usize, const BUFFER_SIZE: usize> DmaBufferSlab<BUFFER_C
 /// The receive DMA list.
 pub struct DmaList {
     rx_chain_ptrs: Option<(NonNull<DmaDescriptor>, NonNull<DmaDescriptor>)>,
-    ll_driver: &'static LowLevelDriver,
+    ll_driver: LowLevelDriverRef<'static>,
 }
 impl DmaList {
     /// Instantiate a new DMAList.
     pub(crate) fn new(
         base_ptr: NonNull<DmaDescriptor>,
         last_ptr: NonNull<DmaDescriptor>,
-        ll_driver: &'static LowLevelDriver,
+        ll_driver: LowLevelDriverRef<'static>,
     ) -> Self {
         ll_driver.set_base_rx_descriptor(base_ptr);
         ll_driver.start_rx();
@@ -159,6 +162,10 @@ impl DmaList {
         dma_list_descriptor.reset_for_rx();
         dma_list_descriptor.set_next(None);
 
+        trace!(
+            "RX DMA: Returned {:08x} to list.",
+            dma_list_descriptor as *mut _ as u32
+        );
         // If the DMA list is not empty, we attach the descriptor to the end, reload the hardware
         // descriptors and set the last pointer to the descriptor, under some weird conditions.
         if let Some((_, ref mut last_ptr)) = self.rx_chain_ptrs {
@@ -179,10 +186,6 @@ impl DmaList {
         }
         // If the DMA list is empty, we make this descriptor the base.
         self.set_rx_chain_base(NonNull::new(dma_list_descriptor));
-        trace!(
-            "RX DMA: Returned {:08x} to list.",
-            dma_list_descriptor as *mut _ as u32
-        );
     }
     /// Log the stats about the DMA list.
     pub fn log_stats(&self) {

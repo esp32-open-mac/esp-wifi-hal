@@ -31,13 +31,13 @@ use macro_bits::{bit, check_bit};
 use crate::{DefaultRawMutex, dma_list::DmaList};
 
 #[handler]
-#[ram]
+#[cfg_attr(feature = "isr_in_ram", ram)]
 fn mac_handler() {
-    let cause = unsafe { LowLevelDriver::<()>::get_and_clear_mac_interrupt_cause() };
+    let ll_driver = unsafe { LowLevelDriverRef::conjure() };
+    let cause = unsafe { ll_driver.get_and_clear_mac_interrupt_cause() };
     if cause.is_empty() {
         return;
     }
-    trace!("{cause:?}");
     #[cfg(esp32)]
     if cause.watchdog_panic() {
         use crate::ffi::wdev_process_panic_watchdog;
@@ -52,36 +52,31 @@ fn mac_handler() {
         if cause.rx() {
             sync_state.rx_signal_queue.put();
         }
-        let mut process_queue_closure = |queue: HardwareTxQueue, tx_queue_status| unsafe {
+        let mut process_queue_closure = |queue: HardwareTxQueue, tx_queue_status| {
             sync_state.tx_result_signals[queue.hardware_slot()].signal(tx_queue_status);
             if tx_queue_status.is_err() {
-                LowLevelDriver::<()>::set_tx_queue_status(queue, HardwareTxQueueStatus::Disabled);
+                ll_driver.set_tx_queue_status(queue, HardwareTxQueueStatus::Disabled);
             }
         };
         if cause.tx_success() {
             let tx_queue_status = Ok(());
-            unsafe {
-                LowLevelDriver::<()>::process_tx_status(tx_queue_status, &mut process_queue_closure)
-            };
+            ll_driver.process_tx_status(tx_queue_status, &mut process_queue_closure);
         }
         if cause.tx_timeout() {
             let tx_queue_status = Err(ChannelAccessError::Timeout);
-            unsafe {
-                LowLevelDriver::<()>::process_tx_status(tx_queue_status, &mut process_queue_closure)
-            };
+            ll_driver.process_tx_status(tx_queue_status, &mut process_queue_closure);
         }
         if cause.tx_collision() {
             let tx_queue_status = Err(ChannelAccessError::Collision);
-            unsafe {
-                LowLevelDriver::<()>::process_tx_status(tx_queue_status, &mut process_queue_closure)
-            };
+            ll_driver.process_tx_status(tx_queue_status, &mut process_queue_closure);
         }
     })
 }
 #[cfg(pwr_interrupt_present)]
 #[handler]
+#[cfg_attr(feature = "isr_in_ram", ram)]
 fn pwr_handler() {
-    let _cause = unsafe { LowLevelDriver::get_and_clear_pwr_interrupt_cause() };
+    let _cause = unsafe { LowLevelDriverRef::conjure().get_and_clear_pwr_interrupt_cause() };
     // We don't do anything yet.
 }
 
@@ -95,9 +90,9 @@ const RX_BUFFER_SIZE: usize = 1600;
 /// Resources for the Wi-Fi peripheral.
 ///
 /// `BUFFER_COUNT` has to be at least 2.
-pub struct WiFiResources<const BUFFER_COUNT: usize> {
+pub struct WiFiResources<const RX_BUFFER_COUNT: usize> {
     /// Slab of DMA buffers and descriptors.
-    buffer_slab: DmaBufferSlab<BUFFER_COUNT, RX_BUFFER_SIZE>,
+    buffer_slab: DmaBufferSlab<RX_BUFFER_COUNT, RX_BUFFER_SIZE>,
     /// Storage for the DMA list.
     dma_list: Option<blocking_mutex::Mutex<DefaultRawMutex, RefCell<DmaList>>>,
     /// Storage for the LL driver.
@@ -105,10 +100,10 @@ pub struct WiFiResources<const BUFFER_COUNT: usize> {
     /// DMA descriptors for all TX slots.
     tx_dma_descriptors: Option<[DmaDescriptor; 5]>,
 }
-impl<const BUFFER_COUNT: usize> WiFiResources<BUFFER_COUNT> {
+impl<const RX_BUFFER_COUNT: usize> WiFiResources<RX_BUFFER_COUNT> {
     /// Create new DMA resources.
     pub const fn new() -> Self {
-        assert!(BUFFER_COUNT >= 2, "BUFFER_COUNT has to be larger than 2.");
+        assert!(RX_BUFFER_COUNT >= 2, "BUFFER_COUNT has to be >= 2.");
         Self {
             buffer_slab: DmaBufferSlab::new(),
             dma_list: None,
@@ -129,7 +124,13 @@ impl<const BUFFER_COUNT: usize> WiFiResources<BUFFER_COUNT> {
         LowLevelDriverRef<'_>,
         &mut [DmaDescriptor; 5],
     ) {
-        let (base_ptr, last_ptr) = unsafe { self.buffer_slab.init() };
+        let (base_ptr, last_ptr) = unsafe {
+            core::mem::transmute::<
+                &mut DmaBufferSlab<RX_BUFFER_COUNT, RX_BUFFER_SIZE>,
+                &'static mut DmaBufferSlab<RX_BUFFER_COUNT, RX_BUFFER_SIZE>,
+            >(&mut self.buffer_slab)
+            .init()
+        };
         let ll_driver = self.ll_driver.insert(ll_driver);
         // # Safety
         // The DMA list is guaranteed to have the same lifetime as the LL driver, since they're
@@ -140,9 +141,10 @@ impl<const BUFFER_COUNT: usize> WiFiResources<BUFFER_COUNT> {
             .insert(blocking_mutex::Mutex::new(RefCell::new(DmaList::new(
                 base_ptr,
                 last_ptr,
-                unsafe {
-                    core::mem::transmute::<&LowLevelDriver, &'static LowLevelDriver>(ll_driver)
-                },
+                // # Safety
+                // We initialized the LL driver a few lines above, and the DMA list won't
+                // outlive the driver. Thus the invariants are upheld.
+                unsafe { LowLevelDriverRef::conjure() },
             ))));
         let tx_dma_descriptors = self.tx_dma_descriptors.insert([DmaDescriptor::EMPTY; 5]);
         (dma_list, ll_driver.get_ref(), tx_dma_descriptors)
@@ -186,7 +188,7 @@ pub trait HasLowLevelDriver {
         // # Safety
         // The LL driver will be alive for 'res, which is at least as long, as the existance of
         // this struct.
-        unsafe { LowLevelDriver::<()>::mac_time() }
+        unsafe { self.ll_driver_ref() }.mac_time()
     }
 
     /// Returns the current channel.
@@ -750,7 +752,6 @@ fn transmit_raw<'a>(
         edca_tx_parameters.backoff_slots as usize,
         edca_tx_parameters.aifsn as usize,
     );
-    info!("{dma_descriptor:?}");
     ll_driver.set_plcp0(
         queue,
         dma_descriptor,
@@ -1293,7 +1294,7 @@ mod private {
 /// Future returned by [AsyncReceive::receive].
 pub type ReceiveFuture<'res> = Fuse<ReceiveFutureInternal<'res>>;
 /// A trait implemented by structs, that allow asynchronously receiving frames.
-pub trait AsyncReceive<'res>: HasDmaList<'res> {
+pub trait AsyncReceive<'res>: HasDmaList<'res> + HasLowLevelDriver {
     /// Receive a frame.
     ///
     /// Since this always returns a buffer, it will block until one is available. This includes, if
@@ -1320,9 +1321,7 @@ pub trait AsyncReceive<'res>: HasDmaList<'res> {
     /// the RX DMA list was completely empty when pausing RX. My tests seem to confirm that, but if
     /// you see any weird behavior, please open an issue.
     fn set_rx_status(&mut self, enabled: bool) {
-        unsafe {
-            LowLevelDriver::<()>::set_rx_enable(enabled);
-        }
+        unsafe { self.ll_driver_ref().set_rx_enable(enabled) };
     }
     /// Log stats about the DMA list.
     fn log_dma_list_stats(&self) {
@@ -1334,10 +1333,16 @@ pub trait AsyncReceive<'res>: HasDmaList<'res> {
 /// Shovels received frames out of the hardware asynchronously.
 pub struct AsyncRxEndpoint<'res> {
     dma_list: &'res blocking_mutex::Mutex<DefaultRawMutex, RefCell<DmaList>>,
+    ll_driver: LowLevelDriverRef<'res>,
 }
 impl<'res> HasDmaList<'res> for AsyncRxEndpoint<'res> {
     fn dma_list_ref(&self) -> &'res blocking_mutex::Mutex<DefaultRawMutex, RefCell<DmaList>> {
         self.dma_list
+    }
+}
+impl HasLowLevelDriver for AsyncRxEndpoint<'_> {
+    unsafe fn ll_driver_ref(&self) -> LowLevelDriverRef<'_> {
+        self.ll_driver
     }
 }
 impl<'res> AsyncReceive<'res> for AsyncRxEndpoint<'res> {}
@@ -1425,6 +1430,7 @@ impl<'res> WiFi<'res> {
             },
             rx_endpoint: AsyncRxEndpoint {
                 dma_list: self.dma_list,
+                ll_driver: self.ll_driver,
             },
             tx_queue_endpoints,
             crypto_controller: CryptoController {

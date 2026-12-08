@@ -591,6 +591,10 @@ impl LowLevelDriver<()> {
         }
     }
 }
+// Most unsafe blocks in here come from the fact, that svd2rust treats writing raw bits to a register
+// as unsafe, even if this is just writing a number to a register. It is impractical to document this
+// for every register access, thus we do this.
+#[allow(clippy::undocumented_unsafe_blocks)]
 impl<PhyTypeState> LowLevelDriver<PhyTypeState> {
     /// Get the PAC Wi-Fi peripheral.
     ///
@@ -672,14 +676,12 @@ impl<PhyTypeState> LowLevelDriver<PhyTypeState> {
         }
         // NOTE: coex_bt_high_prio would usually be here
 
-        // Disable RX
-        unsafe {
-            Self::set_rx_enable(false);
-        }
+        self.stop_rx();
     }
     /// Initialize or deinitialize the MAC.
     ///
     /// If `intialized` is `true`, the MAC will be initialized, and vice versa.
+    ///
     /// # Safety
     /// We don't really know, what exactly this does, so we only call it, where the closed source
     /// driver would.
@@ -740,7 +742,7 @@ impl<PhyTypeState> LowLevelDriver<PhyTypeState> {
     ///
     /// # Safety
     /// This is expected to be called ONLY from the MAC interrupt handler.
-    pub unsafe fn get_and_clear_mac_interrupt_cause() -> MacInterruptCause {
+    pub unsafe fn get_and_clear_mac_interrupt_cause(&self) -> MacInterruptCause {
         let cause = Self::regs_internal()
             .mac_interrupt()
             .wifi_int_status()
@@ -757,7 +759,7 @@ impl<PhyTypeState> LowLevelDriver<PhyTypeState> {
     ///
     /// # Safety
     /// This is expected to be called ONLY from the MAC interrupt handler.
-    pub unsafe fn get_and_clear_pwr_interrupt_cause() -> PwrInterruptCause {
+    pub unsafe fn get_and_clear_pwr_interrupt_cause(&self) -> PwrInterruptCause {
         let cause = Self::regs_internal()
             .pwr_interrupt()
             .pwr_int_status()
@@ -798,7 +800,7 @@ impl<PhyTypeState> LowLevelDriver<PhyTypeState> {
     ///
     /// # Safety
     /// Enabling RX, when the DMA list isn't setup correctly yet, may be incorrect.
-    pub(crate) unsafe fn set_rx_enable(enable_rx: bool) {
+    pub(crate) unsafe fn set_rx_enable(&self, enable_rx: bool) {
         Self::regs_internal()
             .rx_ctrl()
             .modify(|_, w| w.rx_enable().bit(enable_rx));
@@ -841,7 +843,7 @@ impl<PhyTypeState> LowLevelDriver<PhyTypeState> {
     /// set to zero.
     pub fn start_rx(&self) {
         unsafe {
-            Self::set_rx_enable(true);
+            self.set_rx_enable(true);
         }
     }
     /// Stop receiving frames.
@@ -849,7 +851,7 @@ impl<PhyTypeState> LowLevelDriver<PhyTypeState> {
     /// This will also clear the base RX descriptor.
     pub fn stop_rx(&self) {
         unsafe {
-            Self::set_rx_enable(false);
+            self.set_rx_enable(false);
         }
         self.clear_base_rx_descriptor();
     }
@@ -1059,10 +1061,9 @@ impl<PhyTypeState> LowLevelDriver<PhyTypeState> {
     /// NOTE: The reason we encode the TX result using a [Result] is, so that we can reuse the
     /// [ChannelAccessError] enum in the public API.
     ///
-    /// # Safety
-    /// This has to be static, so that it can be called in an ISR, but it is also expected to only
-    /// be called from there, since the Wi-Fi peripheral will have to be initialized there.
-    pub unsafe fn process_tx_status(
+    /// This is only supposed to be called from the ISR.
+    pub fn process_tx_status(
+        &self,
         tx_result: Result<(), ChannelAccessError>,
         f: &mut impl FnMut(HardwareTxQueue, Result<(), ChannelAccessError>),
     ) {
@@ -1105,10 +1106,8 @@ impl<PhyTypeState> LowLevelDriver<PhyTypeState> {
     }
     /// Configure the status of a TX slot.
     ///
-    /// # Safety
-    /// This is only expected to be called in the MAC ISR handler. For other purposes use
-    /// [LowLevelDriver::start_tx_queue]
-    pub unsafe fn set_tx_queue_status(queue: HardwareTxQueue, queue_status: HardwareTxQueueStatus) {
+    /// You most likely want to use [Self::start_tx_queue] or [Self::tx_done].
+    pub fn set_tx_queue_status(&self, queue: HardwareTxQueue, queue_status: HardwareTxQueueStatus) {
         Self::regs_internal()
             .tx_slot_config(queue.hardware_slot())
             .plcp0()
@@ -1123,15 +1122,11 @@ impl<PhyTypeState> LowLevelDriver<PhyTypeState> {
     ///
     /// TODO: Investigate what happens, if the DMA descriptor pointer is zero.
     pub fn start_tx_queue(&self, queue: HardwareTxQueue) {
-        unsafe {
-            Self::set_tx_queue_status(queue, HardwareTxQueueStatus::Ready);
-        }
+        self.set_tx_queue_status(queue, HardwareTxQueueStatus::Ready);
     }
     /// Mark the transmission on a queue as done.
     pub fn tx_done(&self, queue: HardwareTxQueue) {
-        unsafe {
-            Self::set_tx_queue_status(queue, HardwareTxQueueStatus::Disabled);
-        }
+        self.set_tx_queue_status(queue, HardwareTxQueueStatus::Disabled);
     }
     /// Returns the result of a transmission from the perspective of the MAC protocol.
     ///
@@ -1290,12 +1285,10 @@ impl<PhyTypeState> LowLevelDriver<PhyTypeState> {
             });
     }
     /// Configure the PLCP2 register for a TX queue.
-    ///
-    /// This will overwrite the register entirely.
     pub fn set_plcp2(&self, queue: HardwareTxQueue) {
         Self::regs_internal()
             .plcp2(queue.hardware_slot())
-            .write(|w| w.unknown().set_bit());
+            .modify(|_, w| w.unknown().set_bit());
     }
     /// Set the duration for a TX queue.
     ///
@@ -1505,6 +1498,8 @@ impl<PhyTypeState> LowLevelDriver<PhyTypeState> {
     // Timing
 
     /// Get the offset between the system timers and the MAC timer.
+    ///
+    /// If you call this without the driver initialized, it will just be zero.
     pub fn mac_time_offset() -> esp_hal::time::Duration {
         cfg_select! {
             esp32 => {
@@ -1517,10 +1512,7 @@ impl<PhyTypeState> LowLevelDriver<PhyTypeState> {
         esp_hal::time::Duration::from_micros(offset)
     }
     /// Get the current value of the MAC timer.
-    ///
-    /// # Safety
-    /// This must only be called, when the Wi-Fi peripheral is initialized.
-    pub unsafe fn mac_time() -> esp_hal::time::Instant {
+    pub fn mac_time(&self) -> esp_hal::time::Instant {
         esp_hal::time::Instant::EPOCH
             + esp_hal::time::Duration::from_micros(
                 Self::regs_internal().mac_time().read().bits() as u64
@@ -1564,9 +1556,24 @@ impl<PhyTypeState> LowLevelDriver<PhyTypeState> {
 pub struct LowLevelDriverRef<'a> {
     _phantom: PhantomData<&'a ()>,
 }
+impl LowLevelDriverRef<'_> {
+    /// Create a [LowLevelDriverRef] from thin air.
+    ///
+    /// This is obviously wildly unsafe and mainly intended for use in the ISRs.
+    ///
+    /// # Safety
+    /// You shall only conjure a driver, if, and only if, a real driver create through
+    /// [Self::new] exists. The conjured driver must not outlive the real driver, and any
+    /// responsibility to prevent race conditions rests on the conjured driver.
+    pub const unsafe fn conjure() -> LowLevelDriverRef<'static> {
+        LowLevelDriverRef {
+            _phantom: PhantomData,
+        }
+    }
+}
 impl Deref for LowLevelDriverRef<'_> {
     type Target = LowLevelDriver<()>;
-    fn deref<'a>(&'a self) -> &'a Self::Target {
+    fn deref(&self) -> &Self::Target {
         &LowLevelDriver {
             _phy_init_guard: (),
         }

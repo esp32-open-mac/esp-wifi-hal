@@ -7,12 +7,16 @@ license = "MIT OR Apache-2.0"
 
 [dependencies]
 
-esp-wifi-hal = { path = "../esp-wifi-hal/", features = ["log"] }
+esp-wifi-hal = { path = "../esp-wifi-hal/", features = [
+    "log",
+    "never_inline_poll",
+    "poll_in_ram",
+] }
 
 # ESP-HAL dependencies
-esp-hal = { version = "1.1.0", features = ["unstable"] }
-esp-alloc = "0.9.0"
-esp-backtrace = { version = "0.18.1", features = ["panic-handler", "println"] }
+esp-hal = { version = "1.3.0", features = ["unstable"] }
+esp-alloc = "0.12.0"
+esp-backtrace = { version = "0.21.0", features = ["log-04", "panic-handler"] }
 
 # Embassy dependencies
 
@@ -26,23 +30,30 @@ embassy-time = "0.5.1"
 embassy-sync = "0.8.0"
 rand_core = "0.9.3"
 embedded-io = "0.7.1"
-esp-rtos = { version = "0.3.0", features = ["embassy"] }
-esp-println = { version = "0.16.1", features = ["log-04"] }
-esp-bootloader-esp-idf = "0.5.0"
+esp-rtos = { version = "0.5.0", features = ["embassy"] }
+esp-bootloader-esp-idf = "0.7.0"
 ieee80211 = "0.5.9"
+esp-log = { version = "0.1.0", features = ["log-04"] }
+esp-sync = "0.4.0"
 
 [features]
 esp32 = [
     "esp-wifi-hal/esp32",
     "esp-hal/esp32",
+    "esp-log/esp32",
     "esp-rtos/esp32",
+    "esp-sync/esp32",
+    "esp-alloc/esp32",
     "esp-backtrace/esp32",
     "esp-bootloader-esp-idf/esp32",
 ]
 esp32s2 = [
     "esp-wifi-hal/esp32s2",
     "esp-hal/esp32s2",
+    "esp-log/esp32s2",
     "esp-rtos/esp32s2",
+    "esp-sync/esp32s2",
+    "esp-alloc/esp32s2",
     "esp-backtrace/esp32s2",
     "esp-bootloader-esp-idf/esp32s2",
 ]

@@ -19,15 +19,16 @@ use embassy_futures::{
 use embassy_time::{Duration, Instant, Ticker};
 use esp_backtrace as _;
 use esp_hal::{
-    Async,
+    Async, Blocking,
     efuse::base_mac_address,
-    uart::{Config, RxConfig, Uart, UartRx},
+    uart::{Config, RxConfig, Uart, UartRx, UartTx},
 };
+use esp_sync::NonReentrantMutex;
 use esp_wifi_hal::{ll::LowLevelDriver, prelude::*};
-use examples::{common_init, embassy_init, wifi_init};
+use examples::{SharedUartTx, embassy_init, mk_static, wifi_init};
 use ieee80211::{
     GenericFrame,
-    common::{CapabilitiesInformation, FrameType, ManagementFrameSubtype, TU},
+    common::{CapabilitiesInformation, TU},
     element_chain,
     elements::{
         DSSSParameterSetElement, SSIDElement,
@@ -258,7 +259,6 @@ fn dump_command(wifi: &mut WiFi, uart0_tx: &mut impl embedded_io::Write) {
         let integer_nf = (nf_qdbm & !0b11) / 4;
         let _ = writeln!(uart0_tx, "Noise floor: {integer_nf}.{decimal_nf} dBm");
     }
-    wifi.log_dma_list_stats();
 }
 fn parse_mac(mac_str: &str) -> Option<MACAddress> {
     let mut mac = [0x00u8; 6];
@@ -343,6 +343,8 @@ async fn sniff_command(
                 .set_filtered_address_types(3, false, false);
             wifi.ll_driver_ref()
                 .set_control_frame_filter(3, &ControlFrameFilterConfig::all());
+
+            wifi.set_filter_bssid_check(3, false).unwrap();
         }
     }
     loop {
@@ -359,19 +361,14 @@ async fn sniff_command(
         let Ok(generic_frame) = GenericFrame::new(buffer, false) else {
             continue;
         };
-        if generic_frame.frame_control_field().frame_type()
-            == FrameType::Management(ManagementFrameSubtype::Beacon)
-        {
-            // continue;
-        }
         let Some(phy_rate) = received.phy_rate() else {
             continue;
         };
         let _ = write!(
             uart0_tx,
-            "Type: {:?} RSSI: {:03} dBm Airtime: {} ns Interfaces: {:?} PHY Rate: {:?} Mbit/s Address 1: {}",
-            generic_frame.frame_control_field().frame_type(),
+            "RSSI: {:03} dBm RX end state: {} Airtime: {} ns Interfaces: {:?} PHY Rate: {:?} Mbit/s Address 1: {}",
             received.rssi(),
+            received.rx_state(),
             phy_rate.airtime(received.unpadded_buffer_len()),
             &interfaces[..if_count],
             phy_rate.data_rate() / 1_000_000,
@@ -380,14 +377,14 @@ async fn sniff_command(
         if let Some(address_2) = generic_frame.address_2() {
             let _ = write!(uart0_tx, " Address 2: {address_2}");
             if let Some(address_3) = generic_frame.address_3() {
-                let _ = writeln!(uart0_tx, " Address 3: {address_3}");
-            } else {
-                let _ = writeln!(uart0_tx,);
+                let _ = write!(uart0_tx, " Address 3: {address_3}");
             }
-        } else {
-            let _ = writeln!(uart0_tx,);
         }
-        yield_now().await;
+        let _ = writeln!(
+            uart0_tx,
+            " Type: {:?}",
+            generic_frame.frame_control_field().frame_type()
+        );
     }
 }
 fn scanning_mode_command<'a>(
@@ -602,8 +599,8 @@ esp_bootloader_esp_idf::esp_app_desc!();
 async fn main(_spawner: Spawner) {
     heap_allocator!(size: 32 * 1024);
 
-    let peripherals = common_init();
-    embassy_init(peripherals.TIMG0, peripherals.FROM_CPU_INTR0);
+    let peripherals = esp_hal::init(esp_hal::Config::default());
+    embassy_init(peripherals.TIMG0);
     let mut wifi = wifi_init(peripherals.WIFI);
 
     #[cfg(feature = "esp32")]
@@ -611,18 +608,25 @@ async fn main(_spawner: Spawner) {
     #[cfg(feature = "esp32s2")]
     let (rx_pin, tx_pin) = (peripherals.GPIO44, peripherals.GPIO43);
 
-    let (mut uart0_rx, mut uart0_tx) = Uart::new(
+    let (uart0_rx, uart0_tx) = Uart::new(
         peripherals.UART0,
         Config::default().with_rx(RxConfig::default().with_fifo_full_threshold(64)),
     )
     .unwrap()
     .with_rx(rx_pin)
     .with_tx(tx_pin)
-    .into_async()
     .split();
+    let mut uart0_rx = uart0_rx.into_async();
+    let uart0_tx_mutex = mk_static!(
+        NonReentrantMutex<UartTx<'static, Blocking>>,
+        NonReentrantMutex::new(uart0_tx)
+    );
+    esp_log::init(mk_static!(SharedUartTx, SharedUartTx::new(uart0_tx_mutex)));
+    let mut uart0_tx = SharedUartTx::new(uart0_tx_mutex);
     let _ = writeln!(&mut uart0_tx, "READY");
 
-    let _ = uart0_tx.flush_async().await;
+    let _ = <SharedUartTx as embedded_io::Write>::flush(&mut uart0_tx);
+
     loop {
         let _ = write!(&mut uart0_tx, "> ");
         let mut buf = [0x00u8; 0xff];
@@ -653,14 +657,15 @@ async fn main(_spawner: Spawner) {
                     current_offset = 0;
                 } else {
                     current_offset -= received + 1;
-                    let _ = uart0_tx.write_async(b"\x08\x1bd \x08").await;
+                    let _ = uart0_tx.write_str("\x08\x1bd \x08");
                 }
                 continue;
             }
             // Return the new data to the console.
-            let _ = uart0_tx
-                .write_async(&buf[(current_offset - received)..current_offset])
-                .await;
+            let _ = <SharedUartTx as embedded_io::Write>::write(
+                &mut uart0_tx,
+                &buf[(current_offset - received)..current_offset],
+            );
         }
         let mut cmd_with_args = str::from_utf8(&buf[..current_offset])
             .unwrap()

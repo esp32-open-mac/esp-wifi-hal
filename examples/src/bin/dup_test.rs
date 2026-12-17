@@ -7,7 +7,7 @@ use embassy_executor::Spawner;
 use esp_backtrace as _;
 use esp_hal::efuse::base_mac_address;
 use esp_wifi_hal::prelude::*;
-use examples::{common_init, embassy_init, mk_static, wifi_init};
+use examples::{embassy_init, mk_static, wifi_init};
 use ieee80211::{
     common::{CapabilitiesInformation, SequenceControl},
     element_chain,
@@ -23,8 +23,9 @@ use ieee80211::{
 
 #[esp_rtos::main]
 async fn main(_spawner: Spawner) {
-    let peripherals = common_init();
-    embassy_init(peripherals.TIMG0, peripherals.FROM_CPU_INTR0);
+    let peripherals = esp_hal::init(esp_hal::Config::default());
+    esp_log::init_uart!(peripherals);
+    embassy_init(peripherals.TIMG0);
     let mut wifi = wifi_init(peripherals.WIFI);
 
     let module_mac_address: [u8; 6] = base_mac_address().as_bytes().try_into().unwrap();
@@ -88,6 +89,7 @@ async fn main(_spawner: Spawner) {
             HardwareTxQueue::Beacon,
             &mut buf[..written],
         )
+        .unwrap()
         .await
         .unwrap();
         seq_num += 1;

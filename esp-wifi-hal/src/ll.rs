@@ -579,6 +579,8 @@ impl LowLevelDriver<()> {
         // Initialize the PHY.
         let phy_init_guard = enable_phy();
         unsafe {
+            #[cfg(esp32)]
+            crate::esp_wifi_sys::include::phy_wifi_enable_set(1);
             self.reset_mac();
             self.set_mac_state(true);
             self.setup_mac();

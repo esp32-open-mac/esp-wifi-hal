@@ -2,9 +2,12 @@
 #![no_std]
 
 use esp_hal::{
+    Blocking,
     peripherals::{FROM_CPU_INTR0, Peripherals, TIMG0, WIFI},
     timer::timg::TimerGroup,
+    uart::UartTx,
 };
+use esp_sync::NonReentrantMutex;
 use esp_wifi_hal::prelude::*;
 use ieee80211::mac_parser::MACAddress;
 use log::info;
@@ -20,6 +23,31 @@ pub const GTK: [u8; 16] = [0xbb; 16];
 pub const GTK_KEY_SLOT: usize = 0;
 pub const PTK: [u8; 16] = [0xaa; 16];
 pub const PTK_KEY_SLOT: usize = 1;
+
+pub struct SharedUartTx {
+    inner: &'static NonReentrantMutex<UartTx<'static, Blocking>>,
+}
+impl SharedUartTx {
+    pub const fn new(inner: &'static NonReentrantMutex<UartTx<'static, Blocking>>) -> Self {
+        Self { inner }
+    }
+}
+impl embedded_io::ErrorType for SharedUartTx {
+    type Error = esp_hal::uart::TxError;
+}
+impl core::fmt::Write for SharedUartTx {
+    fn write_str(&mut self, s: &str) -> core::fmt::Result {
+        self.inner.with(|uart_tx| uart_tx.write_str(s))
+    }
+}
+impl embedded_io::Write for SharedUartTx {
+    fn write(&mut self, buf: &[u8]) -> Result<usize, Self::Error> {
+        self.inner.with(|uart_tx| uart_tx.write(buf))
+    }
+    fn flush(&mut self) -> Result<(), Self::Error> {
+        self.inner.with(UartTx::flush)
+    }
+}
 
 /// Returns the channel used for testing.
 pub fn get_test_channel() -> u8 {
@@ -69,16 +97,9 @@ pub fn insert_key(
         MACAddress(address)
     );
 }
-#[inline(never)]
-pub fn common_init() -> Peripherals {
-    let peripherals = esp_hal::init(esp_hal::Config::default());
-    esp_println::logger::init_logger_from_env();
-
-    peripherals
-}
-pub fn embassy_init(timg0: TIMG0<'static>, from_cpu_intr0: FROM_CPU_INTR0<'static>) {
+pub fn embassy_init(timg0: TIMG0<'static>) {
     let timg0 = TimerGroup::<'static>::new(timg0);
-    esp_rtos::start(timg0.timer0, from_cpu_intr0);
+    esp_rtos::start(timg0.timer0);
 }
 #[inline(never)]
 pub fn wifi_init<'a>(wifi: WIFI<'a>) -> WiFi<'a> {

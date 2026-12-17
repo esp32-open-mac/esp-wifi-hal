@@ -4,13 +4,14 @@ use embassy_executor::Spawner;
 use embassy_time::Timer;
 use esp_backtrace as _;
 use esp_wifi_hal::prelude::*;
-use examples::{AP_ADDRESS, common_init, embassy_init, mk_static, wifi_init};
+use examples::{AP_ADDRESS, embassy_init, mk_static, wifi_init};
 use ieee80211::{data_frame::builder::DataFrameBuilder, mac_parser::BROADCAST, scroll::Pwrite};
 use log::info;
 
 #[esp_rtos::main]
 async fn main(_spawner: Spawner) {
-    let peripherals = common_init();
+    let peripherals = esp_hal::init(esp_hal::Config::default());
+    esp_log::init_uart!(peripherals);
     embassy_init(peripherals.TIMG0);
     let mut wifi = wifi_init(peripherals.WIFI);
     let buf = mk_static!([u8; 300], [0x00u8; 300]);
@@ -41,6 +42,7 @@ async fn main(_spawner: Spawner) {
                 HardwareTxQueue::Edcaf(EdcaAccessCategory::Voice),
                 &mut buf[..written],
             )
+            .unwrap()
             .await;
         match res {
             Ok(_) => info!("TX success"),

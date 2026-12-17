@@ -5,11 +5,12 @@
 use embassy_executor::Spawner;
 use esp_backtrace as _;
 use esp_wifi_hal::prelude::*;
-use examples::{AP_ADDRESS, STA_ADDRESS, common_init, embassy_init, get_test_channel, wifi_init};
+use examples::{AP_ADDRESS, STA_ADDRESS, embassy_init, get_test_channel, wifi_init};
 
 #[esp_rtos::main]
 async fn main(_spawner: Spawner) {
-    let peripherals = common_init();
+    let peripherals = esp_hal::init(esp_hal::Config::default());
+    esp_log::init_uart!(peripherals);
     embassy_init(peripherals.TIMG0);
     let mut wifi = wifi_init(peripherals.WIFI);
 

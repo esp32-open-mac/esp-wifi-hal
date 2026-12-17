@@ -7,7 +7,7 @@ use embassy_time::{Duration, Ticker};
 use esp_backtrace as _;
 use esp_rtos::main;
 use esp_wifi_hal::prelude::*;
-use examples::{AP_ADDRESS, common_init, embassy_init, setup_filters, wifi_init};
+use examples::{AP_ADDRESS, embassy_init, setup_filters, wifi_init};
 use ieee80211::{
     common::{CapabilitiesInformation, SequenceControl, TU},
     element_chain,
@@ -22,8 +22,9 @@ const SSID: &str = "BEACON TSF HIL TEST";
 
 #[main]
 async fn main(_spawner: Spawner) {
-    let peripherals = common_init();
-    embassy_init(peripherals.TIMG0, peripherals.FROM_CPU_INTR0);
+    let peripherals = esp_hal::init(esp_hal::Config::default());
+    esp_log::init_uart!(peripherals);
+    embassy_init(peripherals.TIMG0);
     let mut wifi = wifi_init(peripherals.WIFI);
 
     let mut beacon_ticker = Ticker::every(Duration::from_micros(TU.as_micros() as u64 * 100));

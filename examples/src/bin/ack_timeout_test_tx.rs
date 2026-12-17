@@ -9,15 +9,16 @@ use embassy_time::Timer;
 use esp_backtrace as _;
 use esp_wifi_hal::prelude::*;
 use examples::{
-    AP_ADDRESS, STA_ADDRESS, common_init, embassy_init, get_test_channel, mk_static, setup_filters,
-    wifi_init,
+    AP_ADDRESS, STA_ADDRESS, embassy_init, get_test_channel, mk_static, setup_filters, wifi_init,
 };
 use ieee80211::{data_frame::builder::DataFrameBuilder, scroll::Pwrite};
 use log::info;
+esp_bootloader_esp_idf::esp_app_desc!();
 
 #[esp_rtos::main]
 async fn main(_spawner: Spawner) {
-    let peripherals = common_init();
+    let peripherals = esp_hal::init(esp_hal::Config::default());
+    esp_log::init_uart!(peripherals);
     embassy_init(peripherals.TIMG0);
     let mut wifi = wifi_init(peripherals.WIFI);
 
@@ -50,10 +51,11 @@ async fn main(_spawner: Spawner) {
                     wait_for_ack: true,
                     ..Default::default()
                 },
-                TxErrorBehaviour::RetryUntil(7),
+                TxErrorBehaviour::RetryUntil(7.try_into().unwrap()),
                 EdcaAccessCategory::Video.into(),
                 &mut buf[..written],
             )
+            .unwrap()
             .await;
         if let Err(err) = res {
             info!("TX error: {err:?}");

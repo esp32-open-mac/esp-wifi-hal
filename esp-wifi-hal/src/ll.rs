@@ -1423,8 +1423,10 @@ impl LowLevelDriver {
     }
     /// Clear all data from a key slot.
     ///
-    /// This will not disable the key slot, use [Self::set_key_slot_enable] for that.
+    /// This also disables the key slot.
     pub fn clear_key_slot(&self, key_slot: usize) {
+        // Clear the enable bit before wiping the slot.
+        self.set_key_slot_enable(key_slot, false);
         let wifi = Self::regs_internal();
         let key_slot = wifi.crypto_key_slot(key_slot);
 
@@ -1435,33 +1437,34 @@ impl LowLevelDriver {
     }
     /// Set the crypto parameters for an interface.
     ///
-    /// Management Frame Protection (MFP) and Signaling and Payload Protection (SPP) are configured
-    /// globally for every interface, as well as the use of an Authenticated Encryption with
-    /// Associated Data (AEAD) system. It is not possible to use non-AEAD ciphers (i.e. WEP) in
-    /// parallel with AEAD ciphers (all others) on the same interface.
+    /// This performs the full register write using
+    /// [`crate::crypto::interface_crypto_control_value`]. The `algorithm`
+    /// parameter is the cipher number (1 = WEP, 2 = TKIP, 3 = CCMP, 4 = SMS4,
+    /// 5 = GCMP); it selects the AEAD bit, the SMS4 bit and, with
+    /// `protect_management_frames`, the PMF-disable bit.
+    ///
+    /// `protect_management_frames` keeps the Rust-API semantic
+    /// (`PMF_DISABLE = !protect_management_frames`).
     ///
     /// NOTE: SMS4 (WAPI) is not currently supported, as information about it is scarce and it's
-    /// not really used in practice.
+    /// not really used in practice. [LowLevelDriver::set_sms4_status] configures its global
+    /// status separately.
     pub fn set_interface_crypto_parameters(
         &self,
         interface: usize,
+        algorithm: u8,
         protect_management_frames: bool,
         protect_signaling_and_payload: bool,
-        is_cipher_aead: bool,
     ) {
         Self::regs_internal()
             .crypto_control()
             .interface_crypto_control(interface)
-            .modify(|r, w| unsafe {
-                w.bits(r.bits() | 0x10103)
-                    .spp_enable()
-                    .bit(protect_signaling_and_payload)
-                    .pmf_disable()
-                    .bit(!protect_management_frames)
-                    .aead_cipher()
-                    .bit(is_cipher_aead)
-                    .sms4()
-                    .clear_bit()
+            .write(|w| unsafe {
+                w.bits(crate::crypto::interface_crypto_control_value(
+                    algorithm,
+                    protect_management_frames,
+                    protect_signaling_and_payload,
+                ))
             });
     }
     /// Set the status of SMS4 (WAPI) encapsulation.

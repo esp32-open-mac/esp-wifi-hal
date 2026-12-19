@@ -236,9 +236,6 @@ pub trait CryptoControl: HasLowLevelDriver {
         address: [u8; 6],
         cipher_parameters: CipherParameters<'_>,
     ) -> Result<(), CryptoError> {
-        // If anyone wonders about all of the asserts here, I got bored and optimized the shit out
-        // of this function. Sadly the compiler still fails to prove some other stuff.
-
         let key = cipher_parameters.key();
 
         let ll_driver = unsafe { self.ll_driver_ref() };
@@ -253,14 +250,19 @@ pub trait CryptoControl: HasLowLevelDriver {
             return Err(CryptoError::MulticastBitSet);
         }
 
+        // The key-entry logic derives the pairwise/group bits from the
+        // algorithm and the key slot index, not from a caller supplied key
+        // type: WEP sets both bits, every other algorithm sets group for slots
+        // below `GROUP_KEY_SLOT_COUNT` and pairwise for all other slots.
+        let slot_type = cipher_parameters.key_slot_type(key_slot);
         ll_driver.set_key_slot_parameters(
             key_slot,
             &KeySlotParameters {
                 address,
                 key_id,
                 interface: interface as u8,
-                pairwise: cipher_parameters.is_pairwise(),
-                group: cipher_parameters.is_group(),
+                pairwise: slot_type.pairwise,
+                group: slot_type.group,
                 algorithm: cipher_parameters.algorithm(),
                 wep_104: cipher_parameters.is_wep_104(),
             },
@@ -277,13 +279,15 @@ pub trait CryptoControl: HasLowLevelDriver {
             } else {
                 (false, false)
             };
+        // The whole INTERFACE_CRYPTO_CONTROL value is derived from the
+        // algorithm (`crypto::interface_crypto_control_value`).
         ll_driver.set_interface_crypto_parameters(
             interface,
+            cipher_parameters.algorithm(),
             protect_management_frames,
             protect_signaling_and_payload,
-            cipher_parameters.is_aead(),
         );
-        // Currently, we do not support WAPI. What a shame...
+        // WAPI/SMS4 is not supported.
         ll_driver.set_sms4_status(false);
 
         Ok(())
@@ -298,20 +302,18 @@ pub trait CryptoControl: HasLowLevelDriver {
             ll_driver.clear_key_slot(key_slot);
         })
     }
-    /// Dump the entire contents of a key slot.
+    /// Dump a key slot's metadata (address and control register).
+    ///
+    /// The key material itself is deliberately neither read from the slot
+    /// registers nor logged: a log line must never carry pairwise
+    /// key bytes into persistent log storage. Only the slot index, the
+    /// programmed address and the control bits are reported.
     fn dump_key_slot(&self, key_slot: usize) -> Result<(), OutOfBounds> {
         WiFi::validate_key_slot(key_slot)?;
 
         let wifi = WIFI::regs();
         let crypto_key_slot = wifi.crypto_key_slot(key_slot);
 
-        let mut key_bytes = [0x00u8; 32];
-        for (buffer_chunk, key_word) in key_bytes
-            .chunks_mut(4)
-            .zip(crypto_key_slot.key_value_iter())
-        {
-            buffer_chunk.copy_from_slice(key_word.read().bits().to_le_bytes().as_slice());
-        }
         let mut address = [0x00u8; 6];
         address[..4].copy_from_slice(
             crypto_key_slot
@@ -336,14 +338,14 @@ pub trait CryptoControl: HasLowLevelDriver {
         cfg_select! {
             feature = "defmt" => {
                 info!(
-                    "Key Slot: {} Address: {=[u8]:02x} Key: {=[u8]:02x} Control Reg: {:04x}",
-                    key_slot, address, key_bytes, control
+                    "Key Slot: {} Address: {=[u8]:02x} Key: [redacted] Control Reg: {:04x}",
+                    key_slot, address, control
                 );
             }
             _ => {
                 info!(
-                    "Key Slot: {} Address: {:02x?} Key: {:02x?} Control Reg: {:04x}",
-                    key_slot, address, key_bytes, control
+                    "Key Slot: {} Address: {:02x?} Key: [redacted] Control Reg: {:04x}",
+                    key_slot, address, control
                 );
             }
         }

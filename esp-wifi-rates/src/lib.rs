@@ -24,7 +24,8 @@ impl<D: RateDirection> PhyRate<D> {
         match self {
             Self::HrDsss(hr_dsss) => hr_dsss.rate_index + 4 * (hr_dsss.short_preamble as u8),
             Self::Ofdm(ofdm) => *ofdm as u8,
-            Self::Ht(ht) => 0x10 + ht.mcs_index * (1 + ht.short_gi as u8),
+            // Rate code 0x10..0x1f: bits 0..2 are the MCS index, bit 3 is short GI.
+            Self::Ht(ht) => 0x10 + (ht.mcs_index & 0x7) + 8 * (ht.short_gi as u8),
         }
     }
 }

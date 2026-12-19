@@ -55,7 +55,6 @@ where
     }
 }
 
-#[inline(always)]
 /// Split a MAC address into a low [u32] and high [u16].
 ///
 /// Let's hope the compiler optimizes this to two load-store pairs.
@@ -734,7 +733,6 @@ impl<PhyTypeState> LowLevelDriver<PhyTypeState> {
 
     // Interrupt handling
 
-    #[inline(always)]
     /// Get and clear the MAC interrupt cause.
     ///
     /// # Safety
@@ -752,7 +750,6 @@ impl<PhyTypeState> LowLevelDriver<PhyTypeState> {
         MacInterruptCause(cause)
     }
     #[cfg(pwr_interrupt_present)]
-    #[inline(always)]
     /// Get and clear the PWR interrupt cause.
     ///
     /// # Safety
@@ -1185,7 +1182,9 @@ impl<PhyTypeState> LowLevelDriver<PhyTypeState> {
     }
     /// Set parameters for channel access.
     ///
-    /// We aren't really sure about any of these.
+    /// We aren't really sure what the timeout does.
+    ///
+    /// This will overwrite the register entirely.
     pub fn set_channel_access_parameters(
         &self,
         queue: HardwareTxQueue,
@@ -1196,7 +1195,7 @@ impl<PhyTypeState> LowLevelDriver<PhyTypeState> {
         Self::regs_internal()
             .tx_slot_config(queue.hardware_slot())
             .config()
-            .modify(|_, w| unsafe {
+            .write(|w| unsafe {
                 w.timeout()
                     .bits(timeout as _)
                     .backoff_time()
@@ -1206,6 +1205,8 @@ impl<PhyTypeState> LowLevelDriver<PhyTypeState> {
             });
     }
     /// Configure the PLCP0 register for a TX queue.
+    ///
+    /// This will overwrite the register entirely.
     pub fn set_plcp0(
         &self,
         queue: HardwareTxQueue,
@@ -1216,7 +1217,7 @@ impl<PhyTypeState> LowLevelDriver<PhyTypeState> {
         Self::regs_internal()
             .tx_slot_config(queue.hardware_slot())
             .plcp0()
-            .modify(|_, w| unsafe {
+            .write(|w| unsafe {
                 w.dma_addr()
                     .bits(
                         (dma_list_item.get_ref() as *const DmaDescriptor).expose_provenance()
@@ -1236,7 +1237,7 @@ impl<PhyTypeState> LowLevelDriver<PhyTypeState> {
     }
     /// Configure the PLCP1 register for a TX queue.
     ///
-    /// We are not 100% sure, that our assumption about the bandwidth config is correct.
+    /// This will overwrite the register entirely.
     pub fn set_plcp1(
         &self,
         queue: HardwareTxQueue,
@@ -1269,13 +1270,15 @@ impl<PhyTypeState> LowLevelDriver<PhyTypeState> {
     }
     /// Configure the PLCP2 register for a TX queue.
     ///
-    /// Currently this doesn't do much, except setting a bit with unknown meaning to one.
+    /// This will overwrite the register entirely.
     pub fn set_plcp2(&self, queue: HardwareTxQueue) {
         Self::regs_internal()
             .plcp2(queue.hardware_slot())
             .write(|w| w.unknown().set_bit());
     }
     /// Set the duration for a TX queue.
+    ///
+    /// This will overwrite the register entirely.
     pub fn set_duration(&self, queue: HardwareTxQueue, duration: u16) {
         let duration = duration as u32;
         Self::regs_internal()
@@ -1283,6 +1286,8 @@ impl<PhyTypeState> LowLevelDriver<PhyTypeState> {
             .write(|w| unsafe { w.bits(duration | (duration << 16)) });
     }
     /// Configure the HT related register for a TX queue.
+    ///
+    /// This will overwrite the register entirely.
     pub fn set_ht_parameters(
         &self,
         queue: HardwareTxQueue,

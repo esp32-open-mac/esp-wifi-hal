@@ -183,12 +183,29 @@ impl BorrowedBuffer<'_> {
     }
     /// Check if the contained MPDU is a fragment.
     pub fn is_fragment(&self) -> bool {
-        self.raw_buffer()
-            .get(Self::RX_CONTROL_HEADER_LENGTH + 1)
-            .map(|byte| byte & 4 != 0)
-            .unwrap_or_default()
+        is_fragmented_mpdu(
+            self.raw_buffer()
+                .get(Self::RX_CONTROL_HEADER_LENGTH..)
+                .unwrap_or(&[]),
+        )
     }
 }
+
+/// Check whether an MPDU is a fragment (More Fragments or fragment number).
+fn is_fragmented_mpdu(mpdu: &[u8]) -> bool {
+    // Control/extension frames are never fragments.
+    if mpdu.get(0).is_some_and(|byte| byte & 4 != 0) {
+        return false;
+    }
+    // More Fragments bit.
+    if mpdu.get(1).is_some_and(|byte| byte & 4 != 0) {
+        return true;
+    }
+    // Fragment number: sequence control low nibble.
+    mpdu.get(22..24)
+        .is_some_and(|bytes| u16::from_le_bytes(bytes.try_into().unwrap()) & 0xf != 0)
+}
+
 impl Drop for BorrowedBuffer<'_> {
     fn drop(&mut self) {
         self.dma_list.lock(|dma_list| {

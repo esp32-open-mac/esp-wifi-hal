@@ -109,12 +109,8 @@ impl BorrowedBuffer<'_> {
     pub fn rssi(&self) -> i8 {
         let rssi = self.raw_header().rssi() as i8;
         let offset = cfg_select! {
-            feature = "esp32" => {
-                -96
-            }
-            _ => {
-                0
-            }
+            feature = "esp32" => -96,
+            _ => 0,
         };
         rssi + offset
     }
@@ -126,7 +122,7 @@ impl BorrowedBuffer<'_> {
     /// clock.
     pub fn corrected_timestamp(&self) -> embassy_time::Instant {
         embassy_time::Instant::from_micros(
-            self.timestamp() as u64 + LowLevelDriver::mac_time_offset().as_micros(),
+            self.timestamp() as u64 + LowLevelDriver::<()>::mac_time_offset().as_micros(),
         )
     }
     /// Check if the frame is an A-MPDU.

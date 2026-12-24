@@ -4,20 +4,21 @@
 #![no_main]
 use embassy_executor::Spawner;
 use esp_backtrace as _;
-use esp_println::println;
 use esp_wifi_hal::prelude::*;
-use examples::{common_init, embassy_init, wifi_init};
+use examples::{embassy_init, wifi_init};
 use ieee80211::{
     elements::VendorSpecificElement,
     mgmt_frame::{BeaconFrame, body::HasElements},
     scroll::Pread,
 };
+use log::info;
 
 const SSID: &str = "BEACON TSF HIL TEST";
 #[esp_rtos::main]
 async fn main(_spawner: Spawner) {
-    let peripherals = common_init();
-    embassy_init(peripherals.TIMG0, peripherals.SW_INTERRUPT);
+    let peripherals = esp_hal::init(esp_hal::Config::default());
+    esp_log::init_uart!(peripherals);
+    embassy_init(peripherals.TIMG0);
     let mut wifi = wifi_init(peripherals.WIFI);
 
     let _ = wifi.set_scanning_mode(0, ScanningMode::BeaconsOnly);
@@ -42,9 +43,9 @@ async fn main(_spawner: Spawner) {
         }
         let current_timestamp_non_zero = beacon_frame.timestamp != 0;
         if current_timestamp_non_zero {
-            println!("Receiving non zeroed timestamps from TX interface: {interface}.");
+            info!("Receiving non zeroed timestamps from TX interface: {interface}.");
         } else {
-            println!("Receiving zeroed timestamps from TX interface {interface}.");
+            info!("Receiving zeroed timestamps from TX interface {interface}.");
         }
         if current_timestamp_non_zero == non_zero_timestamps {
             continue;

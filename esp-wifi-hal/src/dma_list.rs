@@ -1,4 +1,4 @@
-use crate::{borrowed_buffer::BorrowedBuffer, ll::LowLevelDriver};
+use crate::ll::LowLevelDriverRef;
 use core::{mem::MaybeUninit, ptr::NonNull};
 
 use esp_hal::dma::{DmaDescriptor, DmaDescriptorFlags, Owner};
@@ -20,9 +20,9 @@ impl DmaDescriptorExt for DmaDescriptor {
             .unwrap_or_default();
     }
 }
-
+/// Buffers and DMA descriptors for RX.
 pub struct DmaBufferSlab<const BUFFER_COUNT: usize, const BUFFER_SIZE: usize> {
-    buffers: [[u8; BUFFER_SIZE]; BUFFER_COUNT],
+    buffers: [MaybeUninit<[u8; BUFFER_SIZE]>; BUFFER_COUNT],
     dma_descriptors: [MaybeUninit<DmaDescriptor>; BUFFER_COUNT],
 }
 impl<const BUFFER_COUNT: usize, const BUFFER_SIZE: usize> DmaBufferSlab<BUFFER_COUNT, BUFFER_SIZE> {
@@ -33,20 +33,25 @@ impl<const BUFFER_COUNT: usize, const BUFFER_SIZE: usize> DmaBufferSlab<BUFFER_C
             "BUFFER_SIZE needs to be at least 1600 bytes"
         );
     };
-
+    /// Create a new [DmaBufferSlab].
+    ///
+    /// This will zero the buffers
     pub const fn new() -> Self {
         Self {
-            buffers: [[0u8; BUFFER_SIZE]; BUFFER_COUNT],
+            buffers: [MaybeUninit::zeroed(); BUFFER_COUNT],
             dma_descriptors: [MaybeUninit::uninit(); BUFFER_COUNT],
         }
     }
-    pub unsafe fn init(&mut self) -> (NonNull<DmaDescriptor>, NonNull<DmaDescriptor>) {
+    /// Initialized the slab.
+    pub unsafe fn init(&'static mut self) -> (NonNull<DmaDescriptor>, NonNull<DmaDescriptor>) {
         // We iterate over and initialize the DMA descriptors in reverse, so that we can set the
         // `next` field directly.
         let mut init_iter = self.dma_descriptors.iter_mut().enumerate().rev().scan(
             core::ptr::null_mut(),
             |next, (i, dma_descriptor)| {
-                let buffer = &raw mut self.buffers[i] as *mut u8;
+                // # SAFETY:
+                // Buffers are initialized to zero, which is valid for them.
+                let buffer = unsafe { self.buffers[i].assume_init_mut() } as *mut u8;
 
                 let mut descriptor = DmaDescriptor {
                     flags: DmaDescriptorFlags(0),
@@ -72,27 +77,20 @@ impl<const BUFFER_COUNT: usize, const BUFFER_SIZE: usize> DmaBufferSlab<BUFFER_C
     }
 }
 
-#[cfg_attr(feature = "defmt", derive(defmt::Format))]
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord, Hash)]
-/// The DMA list was empty, so RX could not be started.
-///
-/// Usually something weird is going on, if you want to start RX, but all buffers were taken out of
-/// the list and not returned.
-pub struct DmaListEmptyError;
-
 /// The receive DMA list.
 pub struct DmaList {
     rx_chain_ptrs: Option<(NonNull<DmaDescriptor>, NonNull<DmaDescriptor>)>,
-    ll_driver: &'static LowLevelDriver,
+    ll_driver: LowLevelDriverRef<'static>,
 }
 impl DmaList {
     /// Instantiate a new DMAList.
     pub(crate) fn new(
         base_ptr: NonNull<DmaDescriptor>,
         last_ptr: NonNull<DmaDescriptor>,
-        ll_driver: &'static LowLevelDriver,
+        ll_driver: LowLevelDriverRef<'static>,
     ) -> Self {
-        ll_driver.start_rx(base_ptr);
+        ll_driver.set_base_rx_descriptor(base_ptr);
+        ll_driver.start_rx();
 
         trace!("Initialized DMA list.");
         Self {
@@ -125,14 +123,15 @@ impl DmaList {
     /// Take the first [DMAListItem] out of the list.
     pub fn take_first(&mut self) -> Option<&'static mut DmaDescriptor> {
         let first = unsafe { self.rx_chain_ptrs?.0.as_mut() };
-        trace!("Taking buffer: {:x} from DMA list.", first as *mut _ as u32);
-        if first.flags.suc_eof() && first.len() >= BorrowedBuffer::RX_CONTROL_HEADER_LENGTH {
+        if first.flags.suc_eof() {
+            first.set_owner(Owner::Cpu);
             let next = first.next();
             if next.is_none() {
-                debug!("RX: Next DMA descriptor was none.");
+                trace!("RX DMA: list empty");
             };
             self.set_rx_chain_base(next.map(NonNull::from));
-            first.set_owner(Owner::Cpu);
+            trace!("RX DMA: Took {:08x} from list", first as *mut _ as u32);
+            first.set_next(None);
 
             Some(first)
         } else {
@@ -161,11 +160,12 @@ impl DmaList {
     /// Returns a [DMAListItem] to the end of the list.
     pub fn recycle(&mut self, dma_list_descriptor: &mut DmaDescriptor) {
         dma_list_descriptor.reset_for_rx();
+        dma_list_descriptor.set_next(None);
+
         trace!(
-            "Returned buffer: {:x} to DMA list.",
+            "RX DMA: Returned {:08x} to list.",
             dma_list_descriptor as *mut _ as u32
         );
-
         // If the DMA list is not empty, we attach the descriptor to the end, reload the hardware
         // descriptors and set the last pointer to the descriptor, under some weird conditions.
         if let Some((_, ref mut last_ptr)) = self.rx_chain_ptrs {
@@ -201,19 +201,18 @@ impl DmaList {
                     .map(|non_null| non_null.as_ptr() as u32)
                     .unwrap_or_default(),
             );
-            info!("DMA list: Next: {:x} Last: {:x}", rx_next, rx_last);
+            info!("RX DMA: Stats: Next: {:x} Last: {:x}", rx_next, rx_last);
         }
     }
     /// Start receiving frames.
     ///
     /// This is only necessary, if you previously explicitly stopped the queue with
     /// [Self::stop_rx].
-    pub fn restart_rx(&mut self) -> Result<(), DmaListEmptyError> {
-        self.rx_chain_ptrs
-            .map(|(base_ptr, _)| {
-                self.ll_driver.start_rx(base_ptr);
-            })
-            .ok_or(DmaListEmptyError)
+    pub fn restart_rx(&mut self) {
+        if let Some((base_ptr, _)) = self.rx_chain_ptrs {
+            self.ll_driver.set_base_rx_descriptor(base_ptr);
+        }
+        self.ll_driver.start_rx();
     }
     /// Stop receiving frames.
     ///

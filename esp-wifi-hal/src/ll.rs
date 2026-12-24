@@ -2,8 +2,10 @@
 //!
 //! All functions in this module are unsafe, since their effect may be very context dependent.
 use core::{
+    fmt::Debug,
     iter::IntoIterator,
-    ops::RangeInclusive,
+    marker::PhantomData,
+    ops::{Deref, Range},
     pin::Pin,
     ptr::{NonNull, with_exposed_provenance_mut},
 };
@@ -12,6 +14,7 @@ use esp_hal::{
     dma::DmaDescriptor,
     interrupt::InterruptHandler,
     peripherals::{LPWR, WIFI as HalWIFI},
+    ram,
 };
 
 cfg_select! {
@@ -19,13 +22,13 @@ cfg_select! {
         use esp_hal::peripherals::DPORT as SYSCON;
     }
     feature = "esp32s2" => {
-
         use esp_hal::peripherals::SYSCON;
     }
 }
 
 use esp_phy::{PhyInitGuard, enable_phy};
-use macro_bits::{bit, check_bit};
+use esp_wifi_rates::{HtRate, Tx};
+use macro_bits::check_bit;
 
 use crate::{
     esp_pac::{Interrupt as PacInterrupt, WIFI, wifi::crypto_key_slot::KEY_VALUE},
@@ -53,7 +56,6 @@ where
     }
 }
 
-#[inline(always)]
 /// Split a MAC address into a low [u32] and high [u16].
 ///
 /// Let's hope the compiler optimizes this to two load-store pairs.
@@ -149,27 +151,31 @@ macro_rules! interrupt_cause_struct {
     }) => {
         $(#[$struct_meta])*
         #[cfg_attr(feature = "defmt", derive(defmt::Format))]
-        #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+        #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
         #[repr(C)]
         pub struct $struct_name(u32);
         impl $struct_name {
-            #[inline]
             /// Get the raw interrupt cause.
             pub const fn raw_cause(&self) -> u32 {
                 self.0
             }
-            #[inline]
             /// Is there no known cause for the interrupt.
             pub fn is_empty(&self) -> bool {
                 self.0 == 0
             }
             $(
-                #[inline]
                 $(#[$function_meta])*
                 pub fn $function_name(&self) -> bool {
                     (self.0 & cause_bitmask!($mask)) != 0
                 }
             )*
+        }
+        impl Debug for $struct_name {
+            fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+                f.debug_tuple(stringify!($struct_name))
+                    .field(&format_args!("0x{:08x}", self.0))
+                    .finish()
+            }
         }
     };
 }
@@ -190,7 +196,10 @@ interrupt_cause_struct! {
         ///
         /// This might be caused by multiple transmissions with different ACs getting a TXOP at the
         /// same time.
-        tx_collision => 0x100
+        tx_collision => 0x100,
+        #[cfg(esp32)]
+        /// A watchdog panic occured.
+        watchdog_panic => 0x800
     }
 }
 #[cfg(pwr_interrupt_present)]
@@ -201,7 +210,7 @@ interrupt_cause_struct! {
         ///
         /// NOTE: This is an unconfirmed assumption.
         tbtt => [@chip(esp32s2) 0x1e],
-        /// We don't know them meaning of this yet.
+        /// We don't know the meaning of this yet.
         tsf_timer => [@chip(esp32s2) 0x1e0]
     }
 }
@@ -356,20 +365,18 @@ impl EdcaAccessCategory {
     pub const DEFAULT_MANAGEMENT_QUEUE: HardwareTxQueue =
         HardwareTxQueue::Edcaf(EdcaAccessCategory::Voice);
 
-    #[inline]
     /// Get the default contention window exponent range.
     ///
     /// See 9-194 in IEEE 802.11-2024, which applies to us, as we're probably not a
     /// sensor STA and don't do OCB.
-    pub const fn default_cw_exponent_range(&self) -> RangeInclusive<u8> {
+    pub const fn default_cw_exponent_range(&self) -> Range<u8> {
         match self {
-            EdcaAccessCategory::Background => 4..=10,
-            EdcaAccessCategory::BestEffort => 4..=10,
-            EdcaAccessCategory::Video => 3..=10,
-            EdcaAccessCategory::Voice => 2..=10,
+            EdcaAccessCategory::Background => 4..11,
+            EdcaAccessCategory::BestEffort => 4..11,
+            EdcaAccessCategory::Video => 3..11,
+            EdcaAccessCategory::Voice => 2..11,
         }
     }
-    #[inline]
     /// Get the IEEE 802.11 Access Category Index (ACI).
     pub const fn access_category_index(&self) -> usize {
         match *self {
@@ -379,7 +386,6 @@ impl EdcaAccessCategory {
             Self::Voice => 3,
         }
     }
-    #[inline]
     /// Convert the Access Category Index (ACI) into our AC type.
     pub const fn from_access_category_index(access_category_index: usize) -> Option<Self> {
         Some(match access_category_index {
@@ -390,7 +396,6 @@ impl EdcaAccessCategory {
             _ => return None,
         })
     }
-    #[inline]
     /// Get the hardware slot number.
     ///
     /// NOTE: This slot numbering does not line up, with the one used by Espressif, as we index the
@@ -401,7 +406,6 @@ impl EdcaAccessCategory {
     pub const fn hardware_slot(&self) -> usize {
         *self as usize
     }
-    #[inline]
     /// Get the EDCA queue from the slot number.
     ///
     /// NOTE: This slot numbering does not line up, with the one used by Espressif, as we index the
@@ -437,7 +441,6 @@ pub enum HardwareTxQueue {
     Edcaf(EdcaAccessCategory),
 }
 impl HardwareTxQueue {
-    #[inline]
     /// Get the default AIFSN for the TX queue.
     ///
     /// See 9-194 in IEEE 802.11-2024, which applies to us, as we're probably not a
@@ -454,7 +457,6 @@ impl HardwareTxQueue {
             1
         }
     }
-    #[inline]
     /// Get the hardware slot number.
     ///
     /// NOTE: This slot numbering does not line up, with the one used by Espressif, as we index the
@@ -468,7 +470,6 @@ impl HardwareTxQueue {
             Self::Edcaf(access_category) => access_category.hardware_slot(),
         }
     }
-    #[inline]
     /// Get the queue from the slot number.
     ///
     /// NOTE: This slot numbering does not line up, with the one used by Espressif, as we index the
@@ -485,7 +486,6 @@ impl HardwareTxQueue {
             None
         }
     }
-    #[inline]
     /// Is the queue an EDCA queue.
     pub const fn is_edca(&self) -> bool {
         matches!(self, Self::Edcaf(_))
@@ -532,11 +532,70 @@ static MAC_TIME_OFFSET: portable_atomic::AtomicU64 = portable_atomic::AtomicU64:
 /// A lot of the functions, that can panic, will do so under similar conditions, so the docs are
 /// shared. When an index (i.e. key slot or interface) is provided, it is expected, that the input
 /// is within the valid range. If it is not, the function will panic.
-pub struct LowLevelDriver {
+pub struct LowLevelDriver<PhyTypeState = PhyInitGuard<'static>> {
     /// Prevents the PHY from being disabled, while the driver is running.
-    _phy_init_guard: Option<PhyInitGuard<'static>>,
+    _phy_init_guard: PhyTypeState,
 }
-impl LowLevelDriver {
+impl LowLevelDriver<()> {
+    /// Initialize the hardware.
+    ///
+    /// As modem sleep is currently unimplemented, this does a full initialization.
+    ///
+    /// This includes:
+    /// - Enabling the Wi-Fi power domain and modem clock
+    /// - Initializing the PHY
+    /// - Initializing the MAC
+    /// - Setting up basic hardware functionality, like the MAC RX filters and crypto.
+    ///
+    /// What it doesn't do:
+    /// - Enabling RX and setting up the DMA list
+    /// - Setting any addresses
+    /// - Setting an interrupt handler
+    ///
+    /// # Safety
+    /// At the moment, this is only intended to be called upon initializing the low level driver.
+    /// Reinitialization and partial PHY calibration are NOT handled at all. The effects of calling
+    /// this multiple times are unknown.
+    unsafe fn init(self) -> LowLevelDriver {
+        // Enable the power domain.
+        unsafe {
+            self.set_module_status(true);
+        }
+        #[cfg(esp32)]
+        esp_phy::set_mac_time_update_cb(|duration| {
+            let _ = MAC_TIME_OFFSET
+                .fetch_add(duration.as_micros(), core::sync::atomic::Ordering::Relaxed);
+        });
+        // Enable the modem clock.
+        let enable_mask = cfg_select! {
+            feature = "esp32" => 0x00000406,
+            feature = "esp32s2" => 0x000007cf,
+            _ => compile_error!(
+                "If you're adding a new chip, you have to adjust the modem clock enable mask."
+            ),
+        };
+        SYSCON::regs()
+            .wifi_clk_en()
+            .modify(|r, w| unsafe { w.bits(r.bits() | enable_mask) });
+        // Initialize the PHY.
+        let phy_init_guard = enable_phy();
+        unsafe {
+            #[cfg(esp32)]
+            crate::esp_wifi_sys::include::phy_wifi_enable_set(1);
+            self.reset_mac();
+            self.set_mac_state(true);
+            self.setup_mac();
+        }
+        LowLevelDriver {
+            _phy_init_guard: phy_init_guard,
+        }
+    }
+}
+// Most unsafe blocks in here come from the fact, that svd2rust treats writing raw bits to a register
+// as unsafe, even if this is just writing a number to a register. It is impractical to document this
+// for every register access, thus we do this.
+#[allow(clippy::undocumented_unsafe_blocks)]
+impl<PhyTypeState> LowLevelDriver<PhyTypeState> {
     /// Get the PAC Wi-Fi peripheral.
     ///
     /// # Safety
@@ -553,14 +612,22 @@ impl LowLevelDriver {
         unsafe { WIFI::steal() }
     }
     /// Create a new [LowLevelDriver].
-    pub fn new(_wifi: esp_hal::peripherals::WIFI<'_>) -> Self {
+    pub fn new(_wifi: esp_hal::peripherals::WIFI<'_>) -> LowLevelDriver {
         // The reason we first create the struct an then initialize it, is so that we can access
         // methods during init.
         unsafe {
-            Self {
-                _phy_init_guard: None,
+            LowLevelDriver {
+                _phy_init_guard: (),
             }
             .init()
+        }
+    }
+    /// Get a [LowLevelDriverRef].
+    ///
+    /// This has the advantage of being zero sized.
+    pub const fn get_ref<'a>(&'a self) -> LowLevelDriverRef<'a> {
+        LowLevelDriverRef {
+            _phantom: PhantomData,
         }
     }
 
@@ -605,18 +672,16 @@ impl LowLevelDriver {
                 syscon.wifi_rst_en().modify(|_, w| w.mac_rst().set_bit());
                 syscon.wifi_rst_en().modify(|_, w| w.mac_rst().clear_bit());
             }
-            _ => compile_error!("Adjust this for a new chip.")
+            _ => compile_error!("Adjust this for a new chip."),
         }
         // NOTE: coex_bt_high_prio would usually be here
 
-        // Disable RX
-        unsafe {
-            Self::set_rx_enable(false);
-        }
+        self.stop_rx();
     }
     /// Initialize or deinitialize the MAC.
     ///
     /// If `intialized` is `true`, the MAC will be initialized, and vice versa.
+    ///
     /// # Safety
     /// We don't really know, what exactly this does, so we only call it, where the closed source
     /// driver would.
@@ -654,7 +719,6 @@ impl LowLevelDriver {
         // Spin until the MAC is no longer ready.
         while !intialized && Self::regs_internal().ctrl().read().bits() & MAC_READY_MASK != 0 {}
     }
-    #[inline]
     /// Setup relevant blocks of the MAC.
     ///
     /// # Safety
@@ -671,62 +735,14 @@ impl LowLevelDriver {
         self.setup_filtering();
         self.setup_crypto();
     }
-    /// Initialize the hardware.
-    ///
-    /// As modem sleep is currently unimplemented, this does a full initialization.
-    ///
-    /// This includes:
-    /// - Enabling the Wi-Fi power domain and modem clock
-    /// - Initializing the PHY
-    /// - Initializing the MAC
-    /// - Setting up basic hardware functionality, like the MAC RX filters and crypto.
-    ///
-    /// What it doesn't do:
-    /// - Enabling RX and setting up the DMA list
-    /// - Setting any addresses
-    /// - Setting an interrupt handler
-    ///
-    /// # Safety
-    /// At the moment, this is only intended to be called upon initializing the low level driver.
-    /// Reinitialization and partial PHY calibration are NOT handled at all. The effects of calling
-    /// this multiple times are unknown.
-    unsafe fn init(mut self) -> Self {
-        // Enable the power domain.
-        unsafe {
-            self.set_module_status(true);
-        }
-        #[cfg(esp32)]
-        esp_phy::set_mac_time_update_cb(|duration| {
-            let _ = MAC_TIME_OFFSET
-                .fetch_add(duration.as_micros(), core::sync::atomic::Ordering::Relaxed);
-        });
-        // Enable the modem clock.
-        let enable_mask = cfg_select! {
-            feature = "esp32" => 0x00000406,
-            feature = "esp32s2" => 0x000007cf,
-            _ => compile_error!("If you're adding a new chip, you have to adjust the modem clock enable mask.")
-        };
-        SYSCON::regs()
-            .wifi_clk_en()
-            .modify(|r, w| unsafe { w.bits(r.bits() | enable_mask) });
-        // Initialize the PHY.
-        self._phy_init_guard = Some(enable_phy());
-        unsafe {
-            self.reset_mac();
-            self.set_mac_state(true);
-            self.setup_mac();
-        }
-        self
-    }
 
     // Interrupt handling
 
-    #[inline(always)]
     /// Get and clear the MAC interrupt cause.
     ///
     /// # Safety
     /// This is expected to be called ONLY from the MAC interrupt handler.
-    pub unsafe fn get_and_clear_mac_interrupt_cause() -> MacInterruptCause {
+    pub unsafe fn get_and_clear_mac_interrupt_cause(&self) -> MacInterruptCause {
         let cause = Self::regs_internal()
             .mac_interrupt()
             .wifi_int_status()
@@ -739,12 +755,11 @@ impl LowLevelDriver {
         MacInterruptCause(cause)
     }
     #[cfg(pwr_interrupt_present)]
-    #[inline(always)]
     /// Get and clear the PWR interrupt cause.
     ///
     /// # Safety
     /// This is expected to be called ONLY from the MAC interrupt handler.
-    pub unsafe fn get_and_clear_pwr_interrupt_cause() -> PwrInterruptCause {
+    pub unsafe fn get_and_clear_pwr_interrupt_cause(&self) -> PwrInterruptCause {
         let cause = Self::regs_internal()
             .pwr_interrupt()
             .pwr_int_status()
@@ -781,17 +796,15 @@ impl LowLevelDriver {
 
     // RX
 
-    #[inline]
     /// Enable or disable the receiving of frames.
     ///
     /// # Safety
     /// Enabling RX, when the DMA list isn't setup correctly yet, may be incorrect.
-    pub(crate) unsafe fn set_rx_enable(enable_rx: bool) {
+    pub(crate) unsafe fn set_rx_enable(&self, enable_rx: bool) {
         Self::regs_internal()
             .rx_ctrl()
             .modify(|_, w| w.rx_enable().bit(enable_rx));
     }
-    #[inline]
     /// Check if RX is enabled.
     ///
     /// We don't know, if this influences the RF frontend in any way.
@@ -826,19 +839,19 @@ impl LowLevelDriver {
     }
     /// Start receiving frames.
     ///
-    /// This will set the provided descriptor as the base of the RX DMA list and enable RX.
-    pub fn start_rx(&self, base_descriptor: NonNull<DmaDescriptor>) {
-        self.set_base_rx_descriptor(base_descriptor);
+    /// Testing indicates, that it is no problem to start RX with the base descriptor
+    /// set to zero.
+    pub fn start_rx(&self) {
         unsafe {
-            Self::set_rx_enable(true);
+            self.set_rx_enable(true);
         }
     }
     /// Stop receiving frames.
     ///
-    /// This will also clear the RX DMA list.
+    /// This will also clear the base RX descriptor.
     pub fn stop_rx(&self) {
         unsafe {
-            Self::set_rx_enable(false);
+            self.set_rx_enable(false);
         }
         self.clear_base_rx_descriptor();
     }
@@ -1025,7 +1038,6 @@ impl LowLevelDriver {
                     .bit(other_frames)
             });
     }
-    #[inline]
     /// Setup RX filtering.
     ///
     /// This will bring the filters to a known-good state, by enabling filtering for unicast and
@@ -1040,36 +1052,7 @@ impl LowLevelDriver {
 
     // TX
 
-    /// Get raw transmission status bits.
-    unsafe fn raw_tx_status(tx_result: Result<(), ChannelAccessError>) -> u8 {
-        let wifi = LowLevelDriver::regs_internal();
-        (match tx_result {
-            Ok(()) => wifi.txq_state().tx_complete_status().read().bits(),
-            Err(ChannelAccessError::Timeout) => {
-                wifi.txq_state().tx_error_status().read().bits() >> 0x10
-            }
-            Err(ChannelAccessError::Collision) => wifi.txq_state().tx_error_status().read().bits(),
-        }) as u8
-    }
-    /// Clear slot transmission status bit.
-    unsafe fn clear_tx_slot_bit(tx_result: Result<(), ChannelAccessError>, slot: usize) {
-        let wifi = LowLevelDriver::regs_internal();
-        match tx_result {
-            Ok(()) => wifi
-                .txq_state()
-                .tx_complete_clear()
-                .modify(|_, w| w.slot(slot as u8).set_bit()),
-            Err(ChannelAccessError::Timeout) => wifi
-                .txq_state()
-                .tx_error_clear()
-                .modify(|_, w| w.slot_timeout(slot as u8).set_bit()),
-            Err(ChannelAccessError::Collision) => wifi
-                .txq_state()
-                .tx_error_clear()
-                .modify(|_, w| w.slot_collision(slot as u8).set_bit()),
-        };
-    }
-    #[inline]
+    #[ram]
     /// Process a TX status.
     ///
     /// The provided closure will be called for each slot, with the [HardwareTxQueue] as a
@@ -1078,30 +1061,53 @@ impl LowLevelDriver {
     /// NOTE: The reason we encode the TX result using a [Result] is, so that we can reuse the
     /// [ChannelAccessError] enum in the public API.
     ///
-    /// # Safety
-    /// This has to be static, so that it can be called in an ISR, but it is also expected to only
-    /// be called from there, since the Wi-Fi peripheral will have to be initialized there.
-    pub unsafe fn process_tx_status(
+    /// This is only supposed to be called from the ISR.
+    pub fn process_tx_status(
+        &self,
         tx_result: Result<(), ChannelAccessError>,
-        f: impl Fn(HardwareTxQueue),
+        f: &mut impl FnMut(HardwareTxQueue, Result<(), ChannelAccessError>),
     ) {
-        let raw_status = unsafe { Self::raw_tx_status(tx_result) };
-        (0..5)
-            .filter(|i| check_bit!(raw_status, bit!(i)))
-            .for_each(|queue| {
+        // Accessing the registers this way allows the compiler to optimize this better, and
+        // since this is called from ISR code, we want this to be quick.
+        let wifi = Self::regs_internal();
+        let txq_state = wifi.txq_state();
+        let (status_reg, clear_reg, mut queue_mask) = match tx_result {
+            Ok(()) => (
+                txq_state.tx_complete_status().as_ptr(),
+                txq_state.tx_complete_clear().as_ptr(),
+                0x1,
+            ),
+            Err(ChannelAccessError::Timeout) => (
+                txq_state.tx_error_status().as_ptr(),
+                txq_state.tx_error_clear().as_ptr(),
+                0x10000,
+            ),
+            Err(ChannelAccessError::Collision) => (
+                txq_state.tx_error_status().as_ptr(),
+                txq_state.tx_error_clear().as_ptr(),
+                0x1,
+            ),
+        };
+        let raw_status = unsafe { status_reg.read_volatile() };
+        for queue in 0..5 {
+            if check_bit!(raw_status, queue_mask) {
                 // For some reason the slot numbering needs to be reversed when working with the
                 // interrupt cause register.
-                (f)(HardwareTxQueue::from_hardware_slot(4 - queue).unwrap());
-                unsafe { Self::clear_tx_slot_bit(tx_result, queue) };
-            });
+                (f)(
+                    HardwareTxQueue::from_hardware_slot(4 - queue).unwrap(),
+                    tx_result,
+                );
+                unsafe {
+                    clear_reg.write_volatile(clear_reg.read_volatile() | (queue_mask << queue));
+                };
+            }
+            queue_mask <<= 1;
+        }
     }
-    #[inline]
     /// Configure the status of a TX slot.
     ///
-    /// # Safety
-    /// This is only expected to be called in the MAC ISR handler. For other purposes use
-    /// [LowLevelDriver::start_tx_queue]
-    pub unsafe fn set_tx_queue_status(queue: HardwareTxQueue, queue_status: HardwareTxQueueStatus) {
+    /// You most likely want to use [Self::start_tx_queue] or [Self::tx_done].
+    pub fn set_tx_queue_status(&self, queue: HardwareTxQueue, queue_status: HardwareTxQueueStatus) {
         Self::regs_internal()
             .tx_slot_config(queue.hardware_slot())
             .plcp0()
@@ -1112,27 +1118,16 @@ impl LowLevelDriver {
                     .bit(queue_status.enabled())
             });
     }
-    #[inline]
     /// Start transmission for a queue.
     ///
-    /// TODO: Investigate what happens, if the DMA descriptor pointer ist zero.
+    /// TODO: Investigate what happens, if the DMA descriptor pointer is zero.
     pub fn start_tx_queue(&self, queue: HardwareTxQueue) {
-        unsafe {
-            Self::set_tx_queue_status(queue, HardwareTxQueueStatus::Ready);
-        }
+        self.set_tx_queue_status(queue, HardwareTxQueueStatus::Ready);
     }
-    #[inline]
     /// Mark the transmission on a queue as done.
     pub fn tx_done(&self, queue: HardwareTxQueue) {
-        unsafe {
-            Self::set_tx_queue_status(queue, HardwareTxQueueStatus::Disabled);
-        }
-        Self::regs_internal()
-            .tx_slot_config(queue.hardware_slot())
-            .plcp0()
-            .reset();
+        self.set_tx_queue_status(queue, HardwareTxQueueStatus::Disabled);
     }
-    #[inline]
     /// Returns the result of a transmission from the perspective of the MAC protocol.
     ///
     /// NOTE: This does not indicate [ChannelAccessError]'s, as those are indicated through the
@@ -1179,10 +1174,11 @@ impl LowLevelDriver {
             _ => Err(MacProtocolError::Unknown { error, sub_error }),
         }
     }
-    #[inline]
     /// Set parameters for channel access.
     ///
-    /// We aren't really sure about any of these.
+    /// We aren't really sure what the timeout does.
+    ///
+    /// This will overwrite the register entirely.
     pub fn set_channel_access_parameters(
         &self,
         queue: HardwareTxQueue,
@@ -1190,11 +1186,10 @@ impl LowLevelDriver {
         backoff_slots: usize,
         aifsn: usize,
     ) {
-        trace!("AIFSN: {} Backoff Slots: {}", aifsn, backoff_slots);
         Self::regs_internal()
             .tx_slot_config(queue.hardware_slot())
             .config()
-            .modify(|_, w| unsafe {
+            .write(|w| unsafe {
                 w.timeout()
                     .bits(timeout as _)
                     .backoff_time()
@@ -1203,8 +1198,18 @@ impl LowLevelDriver {
                     .bits(aifsn as _)
             });
     }
-    #[inline]
+    /// Modifies the configured backoff slots for a queue.
+    ///
+    /// Used for changing the backoff between retransmits.
+    pub fn modify_backoff_slots(&self, queue: HardwareTxQueue, backoff_slots: usize) {
+        Self::regs_internal()
+            .tx_slot_config(queue.hardware_slot())
+            .config()
+            .modify(|_, w| unsafe { w.backoff_time().bits(backoff_slots as _) });
+    }
     /// Configure the PLCP0 register for a TX queue.
+    ///
+    /// This will overwrite the register entirely.
     pub fn set_plcp0(
         &self,
         queue: HardwareTxQueue,
@@ -1215,7 +1220,7 @@ impl LowLevelDriver {
         Self::regs_internal()
             .tx_slot_config(queue.hardware_slot())
             .plcp0()
-            .modify(|_, w| unsafe {
+            .write(|w| unsafe {
                 w.dma_addr()
                     .bits(
                         (dma_list_item.get_ref() as *const DmaDescriptor).expose_provenance()
@@ -1233,10 +1238,9 @@ impl LowLevelDriver {
                 .modify(|r, w| unsafe { w.bits(r.bits() | 0x0800_0000) });
         }
     }
-    #[inline]
     /// Configure the PLCP1 register for a TX queue.
     ///
-    /// We are not 100% sure, that our assumption about the bandwidth config is correct.
+    /// This will overwrite the register entirely.
     pub fn set_plcp1(
         &self,
         queue: HardwareTxQueue,
@@ -1267,40 +1271,51 @@ impl LowLevelDriver {
                     .set_bit()
             });
     }
-    #[inline]
-    /// Configure the PLCP2 register for a TX queue.
+    /// Reconfigure the PLCP1 register with a different rate.
     ///
-    /// Currently this doesn't do much, except setting a bit with unknown meaning to one.
+    /// This is used to reconfigure the rate for retransmitts, while keeping the other params.
+    pub fn modify_plcp1_rate(&self, queue: HardwareTxQueue, rate: TxPhyRate) {
+        Self::regs_internal()
+            .plcp1(queue.hardware_slot())
+            .modify(|_, w| unsafe {
+                w.rate()
+                    .bits(rate.as_hardware_rate())
+                    .is_80211_n()
+                    .bit(matches!(rate, TxPhyRate::Ht(_)))
+            });
+    }
+    /// Configure the PLCP2 register for a TX queue.
     pub fn set_plcp2(&self, queue: HardwareTxQueue) {
         Self::regs_internal()
             .plcp2(queue.hardware_slot())
-            .write(|w| w.unknown().set_bit());
+            .modify(|_, w| w.unknown().set_bit());
     }
-    #[inline]
     /// Set the duration for a TX queue.
+    ///
+    /// This will overwrite the register entirely.
     pub fn set_duration(&self, queue: HardwareTxQueue, duration: u16) {
         let duration = duration as u32;
         Self::regs_internal()
             .duration(queue.hardware_slot())
             .write(|w| unsafe { w.bits(duration | (duration << 16)) });
     }
-    #[inline]
     /// Configure the HT related register for a TX queue.
+    ///
+    /// This will overwrite the register entirely.
     pub fn set_ht_parameters(
         &self,
         queue: HardwareTxQueue,
-        mcs: u8,
-        is_short_gi: bool,
+        ht_rate: HtRate<Tx>,
         frame_length: usize,
     ) {
         Self::regs_internal()
             .ht_sig(queue.hardware_slot())
             .write(|w| unsafe {
                 w.bits(
-                    (mcs as u32 & 0b111)
+                    (ht_rate.mcs_index() as u32 & 0b111)
                         | ((frame_length as u32 & 0xffff) << 8)
                         | (0b111 << 24)
-                        | ((is_short_gi as u32) << 31),
+                        | ((ht_rate.short_gi() as u32) << 31),
                 )
             });
         Self::regs_internal()
@@ -1310,7 +1325,6 @@ impl LowLevelDriver {
 
     // Crypto
 
-    #[inline]
     /// Initialize hardware cryptography.
     ///
     /// This is pretty much the same as `hal_crypto_init`, except we init crypto for all
@@ -1484,6 +1498,8 @@ impl LowLevelDriver {
     // Timing
 
     /// Get the offset between the system timers and the MAC timer.
+    ///
+    /// If you call this without the driver initialized, it will just be zero.
     pub fn mac_time_offset() -> esp_hal::time::Duration {
         cfg_select! {
             esp32 => {
@@ -1496,10 +1512,7 @@ impl LowLevelDriver {
         esp_hal::time::Duration::from_micros(offset)
     }
     /// Get the current value of the MAC timer.
-    ///
-    /// # Safety
-    /// This must only be called, when the Wi-Fi peripheral is initialized.
-    pub unsafe fn mac_time() -> esp_hal::time::Instant {
+    pub fn mac_time(&self) -> esp_hal::time::Instant {
         esp_hal::time::Instant::EPOCH
             + esp_hal::time::Duration::from_micros(
                 Self::regs_internal().mac_time().read().bits() as u64
@@ -1534,6 +1547,35 @@ impl LowLevelDriver {
     pub fn run_power_control(&self) {
         unsafe {
             tx_pwctrl_background(1, 0);
+        }
+    }
+}
+
+#[derive(Clone, Copy)]
+/// Zero sized reference to the [LowLevelDriver].
+pub struct LowLevelDriverRef<'a> {
+    _phantom: PhantomData<&'a ()>,
+}
+impl LowLevelDriverRef<'_> {
+    /// Create a [LowLevelDriverRef] from thin air.
+    ///
+    /// This is obviously wildly unsafe and mainly intended for use in the ISRs.
+    ///
+    /// # Safety
+    /// You shall only conjure a driver, if, and only if, a real driver create through
+    /// [Self::new] exists. The conjured driver must not outlive the real driver, and any
+    /// responsibility to prevent race conditions rests on the conjured driver.
+    pub const unsafe fn conjure() -> LowLevelDriverRef<'static> {
+        LowLevelDriverRef {
+            _phantom: PhantomData,
+        }
+    }
+}
+impl Deref for LowLevelDriverRef<'_> {
+    type Target = LowLevelDriver<()>;
+    fn deref(&self) -> &Self::Target {
+        &LowLevelDriver {
+            _phy_init_guard: (),
         }
     }
 }

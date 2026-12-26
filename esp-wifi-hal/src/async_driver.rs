@@ -713,6 +713,7 @@ pub(crate) struct EdcaTxParameters {
     aifsn: u8,
     backoff_slots: u16,
 }
+#[allow(clippy::too_many_arguments)]
 /// Transmit a frame and wait for the transmission to be completed.
 ///
 /// No retransmissions are performed here.

@@ -2,8 +2,8 @@
 pub const WEP40_KEY_LENGTH: usize = 5;
 /// Length in bytes of a WEP-104 key.
 pub const WEP104_KEY_LENGTH: usize = 13;
-/// Length in bytes of a TKIP key.
-pub const TKIP_KEY_LENGTH: usize = 16;
+/// Length in bytes of a TKIP key, including both MIC keys.
+pub const TKIP_KEY_LENGTH: usize = 32;
 /// Length in bytes of an AES-128 key.
 pub const AES_128_KEY_LENGTH: usize = 16;
 /// Length in bytes of an AES-256 key.

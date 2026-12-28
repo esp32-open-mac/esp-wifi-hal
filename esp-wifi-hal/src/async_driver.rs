@@ -298,20 +298,13 @@ pub trait CryptoControl: HasLowLevelDriver {
             ll_driver.clear_key_slot(key_slot);
         })
     }
-    /// Dump the entire contents of a key slot.
+    /// Dump the contents of a key slot, except for the key itself.
     fn dump_key_slot(&self, key_slot: usize) -> Result<(), OutOfBounds> {
         WiFi::validate_key_slot(key_slot)?;
 
         let wifi = WIFI::regs();
         let crypto_key_slot = wifi.crypto_key_slot(key_slot);
 
-        let mut key_bytes = [0x00u8; 32];
-        for (buffer_chunk, key_word) in key_bytes
-            .chunks_mut(4)
-            .zip(crypto_key_slot.key_value_iter())
-        {
-            buffer_chunk.copy_from_slice(key_word.read().bits().to_le_bytes().as_slice());
-        }
         let mut address = [0x00u8; 6];
         address[..4].copy_from_slice(
             crypto_key_slot
@@ -336,14 +329,14 @@ pub trait CryptoControl: HasLowLevelDriver {
         cfg_select! {
             feature = "defmt" => {
                 info!(
-                    "Key Slot: {} Address: {=[u8]:02x} Key: {=[u8]:02x} Control Reg: {:04x}",
-                    key_slot, address, key_bytes, control
+                    "Key Slot: {} Address: {=[u8]:02x} Control Reg: {:04x}",
+                    key_slot, address, control
                 );
             }
             _ => {
                 info!(
-                    "Key Slot: {} Address: {:02x?} Key: {:02x?} Control Reg: {:04x}",
-                    key_slot, address, key_bytes, control
+                    "Key Slot: {} Address: {:02x?} Control Reg: {:04x}",
+                    key_slot, address, control
                 );
             }
         }

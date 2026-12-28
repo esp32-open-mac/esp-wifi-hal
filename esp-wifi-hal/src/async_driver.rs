@@ -1,4 +1,4 @@
-use core::{cell::RefCell, future::Future, ops::RangeInclusive, pin::Pin};
+use core::{cell::RefCell, future::Future, ops::{Range, RangeInclusive}, pin::Pin};
 use esp_sync::NonReentrantMutex;
 use futures_util::{FutureExt, future::Fuse};
 use portable_atomic::{AtomicU8, AtomicU16, Ordering};
@@ -558,7 +558,7 @@ pub struct EdcaParameters {
     /// Range of allowed contention window exponents.
     ///
     /// The default is `4..=10`, which is equal to a minimum CW of 15 and a maximum of 1023.
-    pub contention_window_exponent_range: Option<RangeInclusive<u8>>,
+    pub contention_window_exponent_range: Option<Range<u8>>,
     /// Override the queue default AIFSN.
     pub aifsn: Option<u8>,
 }

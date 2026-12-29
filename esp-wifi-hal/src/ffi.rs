@@ -58,8 +58,8 @@ static g_osi_funcs_p: &crate::esp_wifi_sys::include::wifi_osi_funcs_t =
         _rand: None,
         _dport_access_stall_other_cpu_start_wrap: None,
         _dport_access_stall_other_cpu_end_wrap: None,
-        _wifi_apb80m_request: None,
-        _wifi_apb80m_release: None,
+        _wifi_pm_sleep_lock_acquire: None,
+        _wifi_pm_sleep_lock_release: None,
         _phy_disable: None,
         _phy_enable: None,
         _phy_update_country_info: None,
@@ -244,4 +244,6 @@ unsafe extern "C" {
     pub fn tx_pwctrl_background(_: u8, _: u8);
     pub fn enable_wifi_agc();
     pub fn disable_wifi_agc();
+    #[cfg(esp32)]
+    pub fn wdev_process_panic_watchdog();
 }

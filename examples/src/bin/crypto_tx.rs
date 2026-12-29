@@ -5,8 +5,8 @@ use embassy_time::Timer;
 use esp_backtrace as _;
 use esp_wifi_hal::prelude::*;
 use examples::{
-    AP_ADDRESS, GTK, GTK_KEY_SLOT, PTK, PTK_KEY_SLOT, STA_ADDRESS, common_init, embassy_init,
-    get_test_channel, insert_key, setup_filters, wifi_init,
+    AP_ADDRESS, GTK, GTK_KEY_SLOT, PTK, PTK_KEY_SLOT, STA_ADDRESS, embassy_init, get_test_channel,
+    insert_key, setup_filters, wifi_init,
 };
 
 use ieee80211::{
@@ -40,8 +40,9 @@ const PAIRWISE_TEMPLATE: DataFrame<'static, &[u8]> = DataFrameBuilder::new()
 
 #[esp_rtos::main]
 async fn main(_spawner: Spawner) {
-    let peripherals = common_init();
-    embassy_init(peripherals.TIMG0, peripherals.SW_INTERRUPT);
+    let peripherals = esp_hal::init(esp_hal::Config::default());
+    esp_log::init_uart!(peripherals);
+    embassy_init(peripherals.TIMG0);
     let mut wifi = wifi_init(peripherals.WIFI);
 
     info!("TX");
@@ -79,6 +80,7 @@ async fn main(_spawner: Spawner) {
                 EdcaAccessCategory::DEFAULT_MANAGEMENT_QUEUE,
                 &mut buf[..len],
             )
+            .unwrap()
             .await;
         Timer::after_secs(1).await;
     }

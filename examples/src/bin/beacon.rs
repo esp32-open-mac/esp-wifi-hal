@@ -8,7 +8,7 @@ use esp_backtrace as _;
 use esp_hal::efuse::base_mac_address;
 use esp_rtos::main;
 use esp_wifi_hal::prelude::*;
-use examples::{common_init, embassy_init, get_test_channel, wifi_init};
+use examples::{embassy_init, get_test_channel, mk_static, wifi_init};
 use ieee80211::{
     common::{CapabilitiesInformation, SequenceControl, TU},
     element_chain,
@@ -26,8 +26,9 @@ const SSID: &str = "The cake is a lie.";
 
 #[main]
 async fn main(_spawner: Spawner) {
-    let peripherals = common_init();
-    embassy_init(peripherals.TIMG0, peripherals.SW_INTERRUPT);
+    let peripherals = esp_hal::init(esp_hal::Config::default());
+    esp_log::init_uart!(peripherals);
+    embassy_init(peripherals.TIMG0);
     let mut wifi = wifi_init(peripherals.WIFI);
 
     let _ = wifi.set_channel(get_test_channel());
@@ -74,22 +75,22 @@ async fn main(_spawner: Spawner) {
             },
         };
         let written = buffer.pwrite(frame, 0).unwrap();
-        wifi
-            .transmit_oneshot(
-                0,
-                &TxPlcpParameters {
-                    rate: OfdmRate::Mbits6.into(),
-                    ..Default::default()
-                },
-                &TxMacParameters {
-                    override_seq_num: true,
-                    ..Default::default()
-                },
-                HardwareTxQueue::Beacon,
-                &mut buffer[..written],
-            )
-            .await
-            .unwrap();
+        wifi.transmit_oneshot(
+            0,
+            &TxPlcpParameters {
+                rate: OfdmRate::Mbits6.into(),
+                ..Default::default()
+            },
+            &TxMacParameters {
+                override_seq_num: true,
+                ..Default::default()
+            },
+            HardwareTxQueue::Beacon,
+            &mut buffer[..written],
+        )
+        .unwrap()
+        .await
+        .unwrap();
         beacon_ticker.next().await;
     }
 }
